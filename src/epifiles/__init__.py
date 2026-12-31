@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import datapackage, epidata, epiinfo3, epiinfo7, rec, redcap
+from . import datapackage, epidata, epiinfo3, epiinfo7, odk, rec, redcap
 from .access import AccessFile
 from .model import Choice, Field, FileError, Form, PasswordError, Project
 
@@ -15,17 +15,19 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
     """Opens a file in any supported format.
 
     encoding is for old files whose accents come out wrong. years_from is for old files whose dates have two-digit
-    years: 1930 means they run from 1930 to 2029. dictionary is REDCap's
-    data dictionary, which is needed to make sense of the CSV files REDCap exports.
+    years: 1930 means they run from 1930 to 2029. dictionary is a second file that says what the first one means:
+    REDCap's data dictionary for a CSV file from REDCap, or the form (.xlsx or .xml) for records from ODK or KoboToolbox.
     """
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"There's no file at {path}.")
     kind = path.suffix.lower()
-    if kind == ".csv":
-        if dictionary is None:
-            raise FileError(f"{path.name} doesn't say what its columns mean. If it came from REDCap, give the project's data dictionary as well.")
-        return redcap.read_csv(path, dictionary, encoding)
+    if dictionary is not None and kind in (".csv", ".zip", ".xlsx", ".xml"):
+        if kind == ".csv" and Path(dictionary).suffix.lower() == ".csv":
+            return redcap.read_csv(path, dictionary, encoding)
+        return odk.read(path, dictionary, encoding)
+    if kind in (".csv", ".zip", ".xlsx"):
+        raise FileError(f"{path.name} doesn't say what its columns mean. Give the project's data dictionary as well if it came from REDCap, or the form if it came from ODK or KoboToolbox.")
     if kind == ".xml":
         return redcap.read(path)
     if kind == ".rec":
@@ -39,4 +41,4 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
         return epiinfo3.Project(path, db) if epiinfo3.is_project(db) else epiinfo7.Project(path, db=db)
     if kind in (".prj", ".accdb", ".db", ".sqlite"):
         return epiinfo7.Project(path, password)
-    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .prj, .mdb, .accdb, .db, .edp7, .rec, .epx and .epz files, REDCap's .xml, and REDCap's .csv with its data dictionary.")
+    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .prj, .mdb, .accdb, .db, .edp7, .rec, .epx and .epz files, REDCap's .xml, REDCap's .csv with its data dictionary, and .zip, .xlsx, .csv and .xml files from ODK or KoboToolbox with their form.")

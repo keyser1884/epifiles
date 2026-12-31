@@ -2,7 +2,7 @@
 
 Reads the files epidemiologists keep surveys and case records in, whichever program made them. Every format opens the same way and gives you the questions as well as the answers. It never changes the files.
 
-It has no connection with CDC or the EpiData Association.
+It has no connection with CDC, the EpiData Association or the makers of the other programs.
 
 ## Use
 
@@ -34,6 +34,8 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 - Old files often have two-digit years. They are left as text unless you say what they mean: `epifiles.open("old.rec", years_from=1930)` puts them between 1930 and 2029.
 - A CSV file from REDCap needs the project's data dictionary to make sense of it: `epifiles.open("data.csv", dictionary="dictionary.csv")`. The XML file is the better choice if you can get it, because it also lists the project's codes for missing answers.
 - In REDCap projects each instrument is a form. Its records say which event and repeat they are.
+- Records from ODK or KoboToolbox need the form they were collected on, as `.xlsx` or `.xml`: `epifiles.open("visits.zip", dictionary="visits.xlsx")`. A group that repeats is a form of its own, and `_parent` is the `_record` it belongs to.
+- Export from KoboToolbox with XML values and headers, not labels, and include the names of the groups. If two questions share a name, KoboToolbox exports only one of them.
 - Epi Info 7 stores a checkbox that was never touched as unticked, so the two can't be told apart.
 
 `epifiles.AccessFile` reads any Access database, not just Epi Info's. It leaves out calculated columns, attachments and lists of multiple values, which Epi Info doesn't use, and `unsupported(table)` names any it left out.
@@ -51,6 +53,9 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 | EpiData Manager and EntryClient | `.epx`, `.epz` | Yes, but not encrypted projects |
 | REDCap | The project's `.xml` file, saved with its records | Yes. Uploaded files are named but not extracted |
 | | `.csv` export of the raw data, with the data dictionary | Yes |
+| ODK Central | `.zip` export or its `.csv` files, with the form | Yes. Encrypted submissions are counted but not read |
+| | Submissions in `.xml`, or a `.zip` of them, with the form | The same |
+| KoboToolbox | `.xlsx` or `.csv` export, with the form | Yes, but not matrix questions, whose columns are read as text |
 
 Access files from Access 97 onwards are read. Those with a password open if you have the password, but those encrypted by Access 2007 or later don't.
 
@@ -71,6 +76,8 @@ The `.rec` reader is checked against R's `foreign` package, which gives the same
 EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones.
 
 The REDCap reader is checked on the test projects published with [REDCapR](https://github.com/OuhscBbmc/REDCapR), which have both the XML file and REDCap's own CSV export. The answers in the two agree, except in a few projects that were changed between one export and the other. Another 28 projects, mostly REDCap's own test material, open without a problem.
+
+For ODK and KoboToolbox, invented records for about 40 published forms were exported with each program's own code, in four styles. All 26,000 answers in ODK Central's exports read the same as the original submissions. So do the 7,500 in KoboToolbox's, apart from two forms with old features that it handles differently and a few that it doesn't accept. Its typed Excel exports round times to the second and drop the time zone, so export values as text if that matters. The forms themselves were compared with [pyxform](https://github.com/XLSForm/pyxform), which ODK uses.
 
 None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.
 

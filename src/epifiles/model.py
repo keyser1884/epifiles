@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import csv
+import io
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -98,8 +100,11 @@ class Form:
                 meaning = {c.value: c.label for c in self.choices(f.name)} if f.has_answer else {}
                 if meaning:
                     for r in records:
-                        r[f.name] = meaning.get(r[f.name], r[f.name])
+                        r[f.name] = self._label(f, meaning, r[f.name])
         return records
+
+    def _label(self, f: Field, meaning: dict, value):
+        return meaning.get(value, value)
 
     def choices(self, name: str) -> list[Choice]:
         """The answers a question allows, in the order stored, if it has a list of them."""
@@ -185,8 +190,8 @@ def decode(raw: bytes, encoding: str | None) -> str:
         return raw.decode("cp1252", "replace")
 
 
-def read_xml(path: Path, data: bytes, top: str, what: str):
-    """The first element of an XML file, which must be called top. Namespaces are dropped from every name."""
+def read_xml(path: Path, data: bytes, top: str | None, what: str):
+    """The first element of an XML file, which must be called top if that's given. Namespaces are dropped from every name."""
     if b"<!ENTITY" in data:
         raise FileError(f"{path.name} defines XML entities, which can be used to do harm and aren't needed, so it wasn't read.")
     try:
@@ -197,7 +202,7 @@ def read_xml(path: Path, data: bytes, top: str, what: str):
         e.tag = e.tag.rpartition("}")[2]
         if any("}" in a for a in e.attrib):
             e.attrib = {a.rpartition("}")[2]: v for a, v in e.attrib.items()}
-    if root.tag != top:
+    if top and root.tag != top:
         raise FileError(f"{path.name} isn't {what}.")
     return root
 
@@ -242,3 +247,19 @@ def clock(s: str):
         return datetime(2000, 1, 1, *(int(p) for p in parts)).time() if 2 <= len(parts) <= 3 else None
     except ValueError:
         return None
+
+
+def read_table(path: Path, encoding: str | None = None, data: bytes | None = None) -> tuple[list[str], list[list[str]]]:
+    """A CSV file's headings and its rows. Columns can be separated by semicolons instead of commas."""
+    text = decode(path.read_bytes() if data is None else data, encoding).lstrip("\ufeff")
+    first = re.sub(r'"[^"]*"', "", text.partition("\n")[0])
+    try:
+        rows = [r for r in csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=";" if first.count(";") > first.count(",") else ",") if r]
+    except csv.Error:
+        raise FileError(f"{path.name} isn't a CSV file, or it's damaged.") from None
+    if not rows:
+        return [], []
+    wrong = next((n for n, r in enumerate(rows, 1) if len(r) != len(rows[0])), None)
+    if wrong:
+        raise FileError(f"{path.name} has {len(rows[wrong - 1])} columns in row {wrong}, and {len(rows[0])} in the first.")
+    return [n.strip() for n in rows[0]], rows[1:]

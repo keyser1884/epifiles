@@ -5,13 +5,11 @@ data dictionary. Each instrument becomes a form, with a record for every time it
 """
 from __future__ import annotations
 
-import csv
-import io
 import re
 from datetime import date, datetime
 from pathlib import Path
 
-from .model import Choice, Field, FileError, Form, Project, clock, decode, number, read_xml
+from .model import Choice, Field, FileError, Form, Project, clock, number, read_table, read_xml
 
 _TYPES = {"text": "text", "notes": "multiline", "textarea": "multiline", "radio": "option", "dropdown": "codes", "select": "codes", "sql": "codes", "checkbox": "checkbox", "yesno": "yes/no",
           "truefalse": "yes/no", "calc": "number", "slider": "number", "file": "file", "descriptive": "label"}
@@ -189,8 +187,8 @@ def _choices(text: str, between: str) -> list[tuple[str, str]]:
 def read_csv(path, dictionary, encoding: str | None = None) -> Project:
     """Reads a CSV export of the raw data, using the project's data dictionary."""
     path, dictionary = Path(path), Path(dictionary)
-    names, rows = _table(path, encoding)
-    first, described = _table(dictionary, encoding)
+    names, rows = read_table(path, encoding)
+    first, described = read_table(dictionary, encoding)
     if len(first) < 15 or first[0].lower() not in ("variable / field name", "field_name"):
         raise FileError(f"{dictionary.name} isn't a REDCap data dictionary.")
     forms: dict[str, list[Field]] = {}
@@ -242,17 +240,3 @@ def read_csv(path, dictionary, encoding: str | None = None) -> Project:
         for form in project.forms[:1]:
             form.notes.append(f"{path.name} has columns that {dictionary.name} doesn't describe, which were left out: " + ", ".join(extra))
     return project
-
-
-def _table(path: Path, encoding) -> tuple[list[str], list[list[str]]]:
-    text = decode(path.read_bytes(), encoding).lstrip("\ufeff")
-    try:
-        rows = [r for r in csv.reader(io.StringIO(text, newline=""), strict=True) if r]
-    except csv.Error:
-        raise FileError(f"{path.name} isn't a CSV file, or it's damaged.") from None
-    if not rows:
-        return [], []
-    wrong = next((n for n, r in enumerate(rows, 1) if len(r) != len(rows[0])), None)
-    if wrong:
-        raise FileError(f"{path.name} has {len(rows[wrong - 1])} columns in row {wrong}, and {len(rows[0])} in the first.")
-    return [n.strip() for n in rows[0]], rows[1:]

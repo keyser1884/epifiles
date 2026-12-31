@@ -1,0 +1,126 @@
+"""Reads the values in an Excel workbook (.xlsx), which is a zip of XML files. Formulas give the answer last saved."""
+from __future__ import annotations
+
+import io
+import re
+import zipfile
+from datetime import datetime, time, timedelta
+from pathlib import Path
+
+from .model import FileError, read_xml
+
+MAX_SIZE = 1 << 30
+_DATES = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in formats that show a date or time
+
+
+def read(path, formulas: bool = False) -> dict[str, list[list]]:
+    """Every worksheet by name, as rows of text, numbers, dates, True or False, and None. Trailing blanks are left out.
+
+    With formulas, a cell with one gives the formula itself, such as =A1+1.
+    """
+    path = Path(path)
+    try:
+        with zipfile.ZipFile(io.BytesIO(path.read_bytes())) as z:
+            if sum(i.file_size for i in z.infolist()) > MAX_SIZE:
+                raise FileError(f"{path.name} is too big to unzip safely.")
+            return _Workbook(path, z, formulas).sheets()
+    except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, ValueError, TypeError, IndexError, AttributeError, OverflowError) as e:
+        if isinstance(e, FileError):
+            raise
+        raise FileError(f"{path.name} is damaged, or it isn't an Excel workbook (.xlsx).") from None
+
+
+class _Workbook:
+    def __init__(self, path, z, formulas):
+        self.path, self.z, self.formulas = path, z, formulas
+
+    def xml(self, name, top):
+        return read_xml(self.path, self.z.read(name), top, "an Excel workbook (.xlsx)")
+
+    def sheets(self):
+        names = {n.lower(): n for n in self.z.namelist()}
+        main = "xl/workbook.xml"
+        if main not in names:
+            raise FileError(f"{self.path.name} isn't an Excel workbook (.xlsx).")
+        book = self.xml(names[main], "workbook")
+        targets = {r.get("Id"): r.get("Target") for r in self.xml(names["xl/_rels/workbook.xml.rels"], "Relationships")}
+        shared = names.get("xl/sharedstrings.xml")
+        self.strings = [_joined(s) for s in self.xml(shared, "sst").iterfind("si")] if shared else []
+        properties = book.find("workbookPr")
+        self.start = datetime(1904, 1, 1) if properties is not None and properties.get("date1904") in ("1", "true") else datetime(1899, 12, 30)
+        styles = names.get("xl/styles.xml")
+        self.dates = self._date_styles(self.xml(styles, "styleSheet")) if styles else set()
+        out = {}
+        for s in book.iterfind("sheets/sheet"):
+            target = targets[s.get("id")]
+            target = target.lstrip("/") if target.startswith("/") else "xl/" + target
+            if "worksheets" in target:
+                out[s.get("name")] = self._rows(self.xml(names[target.lower()], "worksheet"))
+        return out
+
+    def _date_styles(self, root):
+        own = {int(f.get("numFmtId")): f.get("formatCode") for f in root.iterfind("numFmts/numFmt")}
+        shows_date = lambda n: bool(re.search("[dmyhs]", re.sub(r'"[^"]*"|\\.|\[(?!h+\]|m+\]|s+\])[^\]]*\]|general', "", own[n].lower()))) if n in own else n in _DATES  # noqa: E731
+        return {i for i, x in enumerate(root.iterfind("cellXfs/xf")) if shows_date(int(x.get("numFmtId") or 0))}
+
+    def _rows(self, root):
+        rows = []
+        for r in root.iterfind("sheetData/row"):
+            number = int(r.get("r") or len(rows) + 1)
+            if number > 1_048_576:
+                raise ValueError
+            while len(rows) < number:
+                rows.append([])
+            row = rows[number - 1]
+            for c in r.iterfind("c"):
+                at = _column(c.get("r")) if c.get("r") else len(row)
+                value = self._value(c)
+                if value is not None:
+                    row.extend([None] * (at + 1 - len(row)))
+                    row[at] = value
+        while rows and not rows[-1]:
+            rows.pop()
+        return rows
+
+    def _value(self, c):
+        kind, v = c.get("t", "n"), c.findtext("v")
+        if self.formulas and c.findtext("f"):
+            return "=" + _plain(c.findtext("f"))
+        if kind == "inlineStr":
+            return _joined(c.find("is")) or None
+        if v is None or v == "" or kind == "e":
+            return None
+        if kind == "s":
+            return self.strings[int(v)] or None
+        if kind == "b":
+            return v == "1"
+        if kind == "str":
+            return _plain(v)
+        if kind == "d":
+            return datetime.fromisoformat(v)
+        n = float(v)
+        if int(c.get("s") or 0) in self.dates:
+            if 0 <= n < 1:
+                return (self.start + timedelta(seconds=round(n * 86400))).time() if round(n * 86400) < 86400 else time(0)
+            # Excel believes there was a 29 February 1900, so its first 60 days are one out
+            return self.start + timedelta(days=int(n) + (self.start.year == 1899 and n < 60), seconds=round((n - int(n)) * 86400))
+        return int(n) if n.is_integer() and "e" not in v.lower() and "." not in v else n
+
+
+def _plain(s: str) -> str:
+    """Characters XML can't hold are written as _x000D_ and so on."""
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), s)
+
+
+def _joined(e) -> str:
+    """Text can be in runs, one for each style. Phonetic guides (rPh) aren't part of it."""
+    return _plain("".join(t.text or "" for part in ([e] + e.findall("r")) for t in part.findall("t")))
+
+
+def _column(cell: str) -> int:
+    n = 0
+    for ch in re.match("[A-Za-z]+", cell)[0].upper():
+        n = n * 26 + ord(ch) - 64
+    if n > 16384:
+        raise ValueError
+    return n - 1

@@ -1,11 +1,12 @@
 """The packages were encrypted by .NET, which Epi Info uses. tools/make_data_package_tests.py made them."""
+import gzip
 from datetime import date, datetime, time
 from pathlib import Path
 
 import pytest
 
 import epifiles
-from epifiles import aes
+from epifiles import aes, datapackage
 
 DATA = Path(__file__).parent / "data"
 PASSWORD = "Pässword 1"
@@ -19,6 +20,8 @@ def test_aes_matches_the_examples_in_the_standard(size, coded):
     assert aes.decrypt(bytes.fromhex(coded), bytes(range(size)), bytes(b ^ 16 for b in plain)) == b""
     with pytest.raises(ValueError):
         aes.decrypt(bytes.fromhex(coded), bytes(range(size)), bytes(16))
+    with pytest.raises(ValueError):  # it says there are two bytes of padding, but only one is right
+        aes.decrypt(bytes.fromhex(coded), bytes(range(size)), bytes(b ^ c for b, c in zip(plain, bytes(14) + b"\1\2")))
     for bad in (b"", bytes(15)):
         with pytest.raises(ValueError):
             aes.decrypt(bad, bytes(size), bytes(16))
@@ -52,6 +55,13 @@ def test_a_package_holding_a_whole_project():
     assert len(plain.forms) > 1
     for form in plain.forms:
         assert packed[form.name].records(deleted=True) == form.records(deleted=True)
+
+
+def test_a_package_that_was_changed_is_noticed():
+    whole = gzip.compress(b"some text")
+    assert datapackage._unzip(whole, Path("x")) == datapackage._unzip(whole[:-1], Path("x")) == b"some text"
+    with pytest.raises(epifiles.FileError):
+        datapackage._unzip(whole[:-8] + bytes(8), Path("x"))
 
 
 def test_passwords_and_damage(tmp_path):
