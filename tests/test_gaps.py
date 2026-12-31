@@ -904,3 +904,27 @@ def test_command_line_asks_for_the_password_of_a_file(tmp_path, monkeypatch, cap
     one("number", [1]).save(tmp_path / "a.edp7", password="secret")
     monkeypatch.setattr("getpass.getpass", lambda text: asked.append(text) or "secret")
     assert main([str(tmp_path / "a.edp7")]) == 0 and asked == ["Password: "] and "Visits: 1 pages" in capsys.readouterr().out
+
+
+def test_statas_short_decimals(tmp_path):
+    np, pd = pytest.importorskip("numpy"), pytest.importorskip("pandas")
+    pytest.importorskip("pyreadstat")
+    typed = [0.1, 6.2, 33.594, -2.5, 1234567.0]
+    pd.DataFrame({"q": np.array(typed, "float32"), "wide": [0.1, 6.199999809265137, 1 / 3, 2.0, 3.0]}).to_stata(tmp_path / "a.dta", write_index=False)
+    assert values(tmp_path / "a.dta") == typed and values(tmp_path / "a.dta", "wide")[1:3] == [6.199999809265137, 1 / 3]
+
+
+def test_excel_errors_are_mentioned(tmp_path):
+    one("number", [5, 6, 7]).save(tmp_path / "a.xlsx")
+    with zipfile.ZipFile(tmp_path / "a.xlsx") as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    cells = '<c r="A1" t="inlineStr"><is><t>q</t></is></c>', '<c r="A2" t="e"><v>#REF!</v></c>', '<c r="A3"><v>6</v></c>', '<c r="A4" t="e"><v>#N/A</v></c>'
+    cells = [c + f'<c r="B{n}" t="inlineStr"><is><t>x{n}</t></is></c>' for n, c in enumerate(cells, 1)]
+    sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + "".join(f'<row r="{n}">{c}</row>' for n, c in enumerate(cells, 1)) + "</sheetData></worksheet>"
+    names = sorted(n for n in parts if "worksheets/" in n and n.endswith(".xml"))
+    workbook = re.sub(rb"(<sheet [^>]*>).*?</sheets>", rb"\1</sheets>", parts["xl/workbook.xml"], count=1, flags=re.S)
+    with zipfile.ZipFile(tmp_path / "b.xlsx", "w") as z:
+        for n, data in parts.items():
+            z.writestr(n, sheet if n == names[0] else workbook if n == "xl/workbook.xml" else data)
+    form = epifiles.open(tmp_path / "b.xlsx").forms[0]
+    assert [r["q"] for r in form.records()] == [None, 6, None] and said(form.notes, "q has 2 cells with an error from Excel")

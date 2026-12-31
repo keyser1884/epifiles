@@ -6,6 +6,7 @@ import re
 from datetime import date, datetime, time
 from pathlib import Path
 
+from .access import _shortest
 from .model import Choice, Field, FileError, Project
 from .saving import as_text, columns, exact, finite, one_table, rename, without_numbering
 from .tables import headings, make_form
@@ -34,6 +35,8 @@ def read(path, encoding: str | None = None) -> Project:
     names = headings(meta.column_names)
     for name, own, said in zip(names, meta.column_names, meta.column_labels):
         values = [_plain(v) for v in data[own]]
+        if meta.readstat_variable_types.get(own) == "float":  # Stata's shorter decimals, which would make 6.2 into 6.199999809
+            values = [_plain(_shortest(v)) if isinstance(v, float) else v for v in values]
         if (meta.original_variable_types.get(own) or "").startswith("%tcHH"):  # Stata's only way to show a time of day
             values = [v.time() if isinstance(v, datetime) else v for v in values]
         kinds = {type(v) for v in values if v is not None}

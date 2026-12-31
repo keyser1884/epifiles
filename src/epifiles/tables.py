@@ -87,7 +87,8 @@ def write_csv(project, path, form=None, deleted=False, labels=False):
 
 def read_xlsx(path) -> Project:
     path = Path(path)
-    sheets = xlsx.read(path)
+    errors: dict = {}
+    sheets = xlsx.read(path, errors=errors)
     project = Project(path)
     if [str(v) for v in (sheets.get("Forms") or [[]])[0]] == _FORMS and "Questions" in sheets and "Choices" in sheets:
         return _own(project, sheets)
@@ -108,7 +109,11 @@ def read_xlsx(path) -> Project:
                 found, values = {"date"}, [v and v.date() for v in values]
             fields.append(Field(title, "", found.pop() if len(found) == 1 else "text", page=1))
             made.append(values)
-        project.forms.append(make_form(name, fields, [list(r) for r in zip(*made)]))
+        form = make_form(name, fields, [list(r) for r in zip(*made)])
+        for i, n in sorted(errors.get(name, {}).items()):
+            if i < len(fields):
+                form.notes.append(f"{fields[i].name} has {n} {'cell' if n == 1 else 'cells'} with an error from Excel, such as #REF!, so {'it was' if n == 1 else 'they were'} left blank.")
+        project.forms.append(form)
     if not project.forms:
         raise FileError(f"{path.name} is empty.")
     return project

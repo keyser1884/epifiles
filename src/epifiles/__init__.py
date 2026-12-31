@@ -8,7 +8,7 @@ from . import cspro, datapackage, dbase, dhis2, epidata, epiinfo3, epiinfo7, god
 from .access import AccessFile
 from .model import Background, Choice, Field, FileError, Form, PasswordError, Project
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 __all__ = ["AccessFile", "Background", "Choice", "Field", "FileError", "Form", "PasswordError", "Project"]  # not open, which would hide Python's own
 
 

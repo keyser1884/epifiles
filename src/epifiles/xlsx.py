@@ -5,6 +5,7 @@ import io
 import re
 import zipfile
 import zlib
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -14,17 +15,18 @@ _BLANK = 2_000_000  # cells a workbook can have however few are filled in
 _DATES = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in formats that show a date or time
 
 
-def read(path, formulas: bool = False) -> dict[str, list[list]]:
+def read(path, formulas: bool = False, errors: dict | None = None) -> dict[str, list[list]]:
     """Every worksheet by name, as rows of text, numbers, dates, True or False, and None. Trailing blanks are left out.
 
-    With formulas, a cell with one gives the formula itself, such as =A1+1.
+    With formulas, a cell with one gives the formula itself, such as =A1+1. errors is filled with how many cells in each column of each
+    sheet have an error, such as #REF!, instead of an answer.
     """
     path = Path(path)
     try:
         data = path.read_bytes()
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             check_size(path, sum(i.file_size for i in z.infolist()), len(data))
-            return _Workbook(path, z, formulas).sheets()
+            return _Workbook(path, z, formulas, errors).sheets()
     except (zipfile.BadZipFile, zlib.error, KeyError, RuntimeError, NotImplementedError, EOFError, ValueError, TypeError, IndexError, AttributeError, OverflowError) as e:
         if isinstance(e, FileError):
             raise
@@ -32,8 +34,9 @@ def read(path, formulas: bool = False) -> dict[str, list[list]]:
 
 
 class _Workbook:
-    def __init__(self, path, z, formulas):
+    def __init__(self, path, z, formulas, errors=None):
         self.path, self.z, self.formulas, self.cells, self.filled = path, z, formulas, 0, 0
+        self.errors = {} if errors is None else errors
 
     def xml(self, name, top):
         return read_xml(self.path, self.z.read(name), top, "an Excel workbook (.xlsx)")
@@ -59,6 +62,7 @@ class _Workbook:
                 if target.lower() in used:
                     raise ValueError
                 used.add(target.lower())
+                self.wrong = self.errors.setdefault(s.get("name"), Counter())
                 out[s.get("name")] = self._rows(xml_parts(self.path, self.z.read(names[target.lower()]), "worksheet", "sheetData", "row", "an Excel workbook (.xlsx)"))
         return out
 
@@ -79,6 +83,8 @@ class _Workbook:
             for c in r.iterfind("c"):
                 at = _column(c.get("r")) if c.get("r") else at + 1
                 value = self._value(c)
+                if c.get("t") == "e":
+                    self.wrong[at] += 1
                 if value is not None:
                     self.filled += 1
                     self.count(at + 1 - len(row))
