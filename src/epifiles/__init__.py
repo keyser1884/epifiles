@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import epidata, epiinfo3, epiinfo7, rec
+from . import epidata, epiinfo3, epiinfo7, rec, redcap
 from .access import AccessFile
 from .model import Choice, Field, FileError, Form, PasswordError, Project
 
@@ -11,16 +11,23 @@ __version__ = "0.1.0"
 __all__ = ["AccessFile", "Choice", "Field", "FileError", "Form", "PasswordError", "Project", "open"]
 
 
-def open(path, password: str | None = None, encoding: str | None = None, years_from: int | None = None) -> Project:
+def open(path, password: str | None = None, encoding: str | None = None, years_from: int | None = None, dictionary=None) -> Project:
     """Opens a file in any supported format.
 
     encoding is for old files whose accents come out wrong. years_from is for old files whose dates have two-digit
-    years: 1930 means they run from 1930 to 2029.
+    years: 1930 means they run from 1930 to 2029. dictionary is REDCap's
+    data dictionary, which is needed to make sense of the CSV files REDCap exports.
     """
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"There's no file at {path}.")
     kind = path.suffix.lower()
+    if kind == ".csv":
+        if dictionary is None:
+            raise FileError(f"{path.name} doesn't say what its columns mean. If it came from REDCap, give the project's data dictionary as well.")
+        return redcap.read_csv(path, dictionary, encoding)
+    if kind == ".xml":
+        return redcap.read(path)
     if kind == ".rec":
         return rec.read(path, encoding, years_from)
     if kind in (".epx", ".epz"):
@@ -30,4 +37,4 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
         return epiinfo3.Project(path, db) if epiinfo3.is_project(db) else epiinfo7.Project(path, db=db)
     if kind in (".prj", ".accdb", ".db", ".sqlite"):
         return epiinfo7.Project(path, password)
-    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .prj, .mdb, .accdb, .db, .rec, .epx and .epz files.")
+    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .prj, .mdb, .accdb, .db, .rec, .epx and .epz files, REDCap's .xml, and REDCap's .csv with its data dictionary.")

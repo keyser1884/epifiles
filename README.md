@@ -32,6 +32,8 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 - After `records()`, `form.problems` lists anything odd, such as an answer that doesn't fit its type. Check it.
 - Codes that stand for no answer, such as 9 for unknown, are left in the records. `choices` says which they are, if the file does.
 - Old files often have two-digit years. They are left as text unless you say what they mean: `epifiles.open("old.rec", years_from=1930)` puts them between 1930 and 2029.
+- A CSV file from REDCap needs the project's data dictionary to make sense of it: `epifiles.open("data.csv", dictionary="dictionary.csv")`. The XML file is the better choice if you can get it, because it also lists the project's codes for missing answers.
+- In REDCap projects each instrument is a form. Its records say which event and repeat they are.
 - Epi Info 7 stores a checkbox that was never touched as unticked, so the two can't be told apart.
 
 `epifiles.AccessFile` reads any Access database, not just Epi Info's. It leaves out calculated columns, attachments and lists of multiple values, which Epi Info doesn't use, and `unsupported(table)` names any it left out.
@@ -47,6 +49,8 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 | Epi Info 6 and earlier | `.rec`, with its `.chk` | Yes, but not encrypted answers |
 | EpiData 3 and earlier | `.rec`, with its `.chk` | The same |
 | EpiData Manager and EntryClient | `.epx`, `.epz` | Yes, but not encrypted projects |
+| REDCap | The project's `.xml` file, saved with its records | Yes. Uploaded files are named but not extracted |
+| | `.csv` export of the raw data, with the data dictionary | Yes |
 
 Access files from Access 97 onwards are read. Those with a password open if you have the password, but those encrypted by Access 2007 or later don't.
 
@@ -63,6 +67,8 @@ The Epi Info 3 reader follows CDC's own code for upgrading projects to Epi Info 
 The `.rec` reader is checked against R's `foreign` package, which gives the same answers apart from text such as `0x1A` that R takes for a number. All 71 `.rec` files that came with Epi Info 6 open without a problem, and the four datasets that Epi Info 7 still includes unchanged match it exactly. The reader also gives the same 189 records as a Stata copy of a published low birth weight study.
 
 EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones.
+
+The REDCap reader is checked on the test projects published with [REDCapR](https://github.com/OuhscBbmc/REDCapR), which have both the XML file and REDCap's own CSV export. The answers in the two agree, except in a few projects that were changed between one export and the other. Another 28 projects, mostly REDCap's own test material, open without a problem.
 
 None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.
 

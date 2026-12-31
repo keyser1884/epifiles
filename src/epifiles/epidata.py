@@ -7,11 +7,10 @@ from __future__ import annotations
 
 import io
 import re
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from .model import Choice, Field, FileError, Form, Project, clock, day, number
+from .model import Choice, Field, FileError, Form, Project, clock, day, number, read_xml
 
 TYPES = {"ftBoolean": "yes/no", "ftInteger": "number", "ftAutoInc": "number", "ftFloat": "number", "ftDMYDate": "date", "ftMDYDate": "date", "ftYMDDate": "date", "ftDMYAuto": "date", "ftMDYAuto": "date",
          "ftYMDAuto": "date", "ftTime": "time", "ftTimeAuto": "time", "ftUpperString": "uppercase", "ftString": "text", "ftMemo": "multiline"}
@@ -89,16 +88,7 @@ def read(path) -> Project:
                 data = z.read(inside[0])
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
             raise FileError(f"{path.name} is damaged and can't be unzipped.") from None
-    if b"<!ENTITY" in data:
-        raise FileError(f"{path.name} defines XML entities, which EpiData never does, so it wasn't read.")
-    try:
-        root = ET.fromstring(data)
-    except (ET.ParseError, LookupError, ValueError):
-        raise FileError(f"{path.name} is damaged, or it isn't an EpiData file.") from None
-    for e in root.iter():
-        e.tag = e.tag.rpartition("}")[2]
-    if root.tag != "EpiData":
-        raise FileError(f"{path.name} isn't an EpiData file.")
+    root = read_xml(path, data, "EpiData", "an EpiData file")
     if root.get("Password") or root.get("password") or root.find("Crypto") is not None or root.find("Encrypted") is not None:
         raise FileError(f"{path.name} is encrypted, which isn't supported yet. EpiData Manager can save a copy without a password.")
     try:

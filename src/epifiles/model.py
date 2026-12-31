@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -182,6 +183,23 @@ def decode(raw: bytes, encoding: str | None) -> str:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return raw.decode("cp1252", "replace")
+
+
+def read_xml(path: Path, data: bytes, top: str, what: str):
+    """The first element of an XML file, which must be called top. Namespaces are dropped from every name."""
+    if b"<!ENTITY" in data:
+        raise FileError(f"{path.name} defines XML entities, which can be used to do harm and aren't needed, so it wasn't read.")
+    try:
+        root = ET.fromstring(data)
+    except (ET.ParseError, LookupError, ValueError):
+        raise FileError(f"{path.name} is damaged, or it isn't {what}.") from None
+    for e in root.iter():
+        e.tag = e.tag.rpartition("}")[2]
+        if any("}" in a for a in e.attrib):
+            e.attrib = {a.rpartition("}")[2]: v for a, v in e.attrib.items()}
+    if root.tag != top:
+        raise FileError(f"{path.name} isn't {what}.")
+    return root
 
 
 def number(s: str):
