@@ -331,6 +331,7 @@ def test_command_line_mistakes(tmp_path, capsys, monkeypatch):
 
 
 def test_a_list_of_r_tables(tmp_path):
+    pytest.importorskip("pyreadr")
     a = Form("a", [F("n")], records=[{"n": "x"}])
     assert any("list" in n for n in Project("t", [a, Form("b", [F("n")], records=[])]).save(tmp_path / "m.rds"))
     with pytest.raises(FileError, match="no data frames"):
