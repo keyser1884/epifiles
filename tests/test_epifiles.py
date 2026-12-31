@@ -39,6 +39,16 @@ def test_password():
         epifiles.AccessFile(DATA / "password.mdb", "wrong")
 
 
+def test_encrypted_file_does_not_ask_for_a_password(tmp_path):
+    data = bytearray((DATA / "awkward.accdb").read_bytes())
+    data[0x299:0x29D] = b"\x8f\x03\x04\x00"  # as Access 2007 and 2013 write it
+    (tmp_path / "encrypted.accdb").write_bytes(data)
+    for password in (None, "right or wrong"):
+        with pytest.raises(epifiles.FileError, match="encrypted") as e:
+            epifiles.AccessFile(tmp_path / "encrypted.accdb", password)
+        assert not isinstance(e.value, epifiles.PasswordError)
+
+
 def test_form():
     p = epifiles.Project(DATA / "EColi.prj")
     form = p["foodhistory"]
@@ -127,3 +137,18 @@ def test_damaged_files_fail_cleanly(tmp_path):
                 form.records()
         except epifiles.FileError:
             pass
+
+
+def test_columns_it_cannot_read_are_left_out_and_named(tmp_path):
+    """Marks one column as calculated and gives another an unknown type, by changing their entries in the file."""
+    db = epifiles.AccessFile(DATA / "JohnSnow.mdb")
+    page, data = db._find("metaPages"), bytearray((DATA / "JohnSnow.mdb").read_bytes())
+    columns = [c.name for c in db.columns("metaPages")]
+    first = page * 4096 + 63 + 12 * struct.unpack_from("<I", data, page * 4096 + 51)[0]
+    data[first + 16] |= 0xC0
+    data[first + 25] = 70
+    (tmp_path / "changed.mdb").write_bytes(data)
+    changed = epifiles.AccessFile(tmp_path / "changed.mdb")
+    assert db.unsupported("metaPages") == []
+    assert changed.unsupported("metaPages") == columns[:2]
+    assert list(changed.rows("metaPages")[0]) == columns[2:] == [c.name for c in changed.columns("metaPages")]

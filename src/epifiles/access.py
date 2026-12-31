@@ -12,8 +12,9 @@ from decimal import Decimal
 from pathlib import Path
 
 PAGE = 4096
-BOOL, BYTE, INT, LONG, MONEY, FLOAT, DOUBLE, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC, COMPLEX, BIGINT = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 18, 19
-_SIMPLE = {BYTE: struct.Struct("<B"), INT: struct.Struct("<h"), LONG: struct.Struct("<i"), FLOAT: struct.Struct("<f"), DOUBLE: struct.Struct("<d"), COMPLEX: struct.Struct("<i"), BIGINT: struct.Struct("<q")}
+BOOL, BYTE, INT, LONG, MONEY, FLOAT, DOUBLE, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC, BIGINT = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 19
+_SIMPLE = {BYTE: struct.Struct("<B"), INT: struct.Struct("<h"), LONG: struct.Struct("<i"), FLOAT: struct.Struct("<f"), DOUBLE: struct.Struct("<d"), BIGINT: struct.Struct("<q")}
+_READABLE = {*_SIMPLE, BOOL, MONEY, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC}
 _DAY_0 = datetime(1899, 12, 30)
 _u16 = struct.Struct("<H").unpack_from
 _u32 = struct.Struct("<I").unpack_from
@@ -69,8 +70,13 @@ def _date(days: float) -> datetime | None:
         return None
 
 
+def _readable(c) -> bool:
+    # The type given for a calculated column isn't always the type of its answers, so they can't be trusted
+    return c.type in _READABLE and not c.calculated
+
+
 class Column:
-    __slots__ = ("name", "type", "number", "variable", "fixed_at", "variable_at", "length", "scale")
+    __slots__ = ("name", "type", "number", "variable", "fixed_at", "variable_at", "length", "scale", "calculated")
 
     def __repr__(self):
         return f"Column({self.name!r}, type={self.type})"
@@ -102,8 +108,7 @@ class AccessFile:
     def _unlock(self, password):
         header = _rc4(struct.pack("<I", 0x6B39DAC7), self._data[0x18 : 0x18 + 128])
         at = lambda offset, size: header[offset - 0x18 : offset - 0x18 + size]  # noqa: E731
-        ace = self._data[0x14] > 1
-        if ace and self._data.find(b"<\0e\0n\0c\0r\0y\0p\0t\0i\0o\0n\0", 0, PAGE) >= 0:
+        if self._data[0x14] > 1 and any(self._data[0x299:0x29B]):  # the length of the encryption details
             raise FileError(f"{self.path.name} is encrypted by Access 2007 or later, which isn't supported.")
         self._key = _u32(at(0x3E, 4))[0]
         # The password is hidden with the date the file was made
@@ -120,7 +125,12 @@ class AccessFile:
         return name.lower() in self._lower
 
     def columns(self, table: str) -> list[Column]:
-        return self._definition(self._find(table))[0]
+        """The columns that rows() returns."""
+        return [c for c in self._definition(self._find(table))[0] if _readable(c)]
+
+    def unsupported(self, table: str) -> list[str]:
+        """The names of any columns that rows() leaves out: calculated columns, attachments, multiple-value lists and types this library doesn't know."""
+        return [c.name for c in self._definition(self._find(table))[0] if not _readable(c)]
 
     def rows(self, table: str) -> list[dict]:
         return self._read(self._find(table))
@@ -171,6 +181,7 @@ class AccessFile:
             c, b = Column(), at + 25 * i
             c.type, c.number, c.variable_at = d[b], _u16(d, b + 5)[0], _u16(d, b + 7)[0]
             c.scale, c.variable, c.fixed_at, c.length = d[b + 12], not d[b + 15] & 1, _u16(d, b + 21)[0], _u16(d, b + 23)[0]
+            c.calculated = bool(d[b + 16] & 0xC0)
             columns.append(c)
         at += 25 * count
         for c in columns:
@@ -228,6 +239,8 @@ class AccessFile:
         variable = _u16(row, nulls - 2)[0] if any(c.variable for c in columns) else 0
         out = {}
         for c in columns:
+            if not _readable(c):
+                continue
             present = c.number < count and row[nulls + (c.number >> 3)] >> (c.number & 7) & 1
             if c.type == BOOL:
                 out[c.name] = bool(present)

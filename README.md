@@ -34,7 +34,7 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 - After `records()`, `form.problems` lists anything odd, such as answers with no record. Check it.
 - A checkbox that was never touched is stored as unticked, so the two can't be told apart.
 
-`epifiles.AccessFile` reads any Access database, not just Epi Info's.
+`epifiles.AccessFile` reads any Access database, not just Epi Info's. It leaves out calculated columns, attachments and lists of multiple values, which Epi Info doesn't use, and `unsupported(table)` names any it left out.
 
 ## What it reads
 
@@ -51,9 +51,11 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 
 ## Testing
 
-Microsoft's Access driver is the reference. The 30 Access databases in Epi Info's source code hold 1,739 tables and 2.4 million values, and this library reads every one the same way. So it does for databases made to be awkward, with rows that have moved, text in several alphabets, dates before 1900 and columns added and removed. `tools/compare_with_access.py` repeats the comparison on any folder.
+Microsoft's Access driver is the reference. This library reads all 2.4 million values in the 30 Access databases in Epi Info's source code the same way. It also agrees on CDC's viral haemorrhagic fever and contact tracing projects, a large project from a dementia study, and databases made to be awkward, with rows that have moved, text in several alphabets, dates before 1900 and columns added and removed.
 
-None of those are files from real use. If you have an old project that it reads wrongly, please say so, but don't send anyone patient data.
+On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
+
+None of these hold records from real use. If you have an old project that it reads wrongly, please say so, but don't send anyone patient data.
 
 AI tools were used in writing and testing this.
 
