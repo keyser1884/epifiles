@@ -157,7 +157,7 @@ class Project(BaseProject):
         self.database = database
         for needed in ("metaViews", "metaPages", "metaFields"):
             if needed not in self._db:
-                raise FileError(f"{database.name} is a database, but it isn't an Epi Info project.")
+                raise FileError(f"{database.name} is a database, but it isn't an Epi Info project. epifiles.AccessFile can read the tables of any Access database.")
         try:
             self._load()
         except (KeyError, TypeError, AttributeError):

@@ -19,6 +19,11 @@ stats = ["pyreadstat>=1.3", "pandas>=1.5"]
 r = ["pyreadr>=0.5"]
 test = ["pytest>=8", "pandas>=1.5", "pyreadstat>=1.3", "pyreadr>=0.5"]
 
+[project.urls]
+Source = "https://github.com/keyser1884/epifiles"
+Issues = "https://github.com/keyser1884/epifiles/issues"
+Testing = "https://github.com/keyser1884/epifiles/blob/main/TESTING.md"
+
 [project.scripts]
 epifiles = "epifiles.__main__:main"
 
@@ -26,7 +31,7 @@ epifiles = "epifiles.__main__:main"
 path = "src/epifiles/__init__.py"
 
 [tool.hatch.build.targets.sdist]
-include = ["src"]
+include = ["src", "tests", "tools", "TESTING.md", "JSON.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

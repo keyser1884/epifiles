@@ -1,6 +1,6 @@
 # How epifiles has been tested
 
-For Access, Microsoft's own driver is the reference. This library reads all 2.4 million values in the 30 Access databases in Epi Info's source code the same way. It also agrees on CDC's viral haemorrhagic fever and contact tracing projects, a large project from a dementia study, and databases made to be awkward, with rows that have moved, text in several alphabets, dates before 1900 and columns added and removed.
+For Access, Microsoft's own driver is the reference. This library reads all 2.4 million values in the 30 Access databases in Epi Info's source code the same way. It also agrees on CDC's viral haemorrhagic fever and contact tracing projects, the questionnaires of the [CADAS](https://github.com/chrissoria/CADAS) dementia study, which are public and have no answers in them, and databases made to be awkward, with rows that have moved, text in several alphabets, dates before 1900 and columns added and removed.
 
 On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
 
@@ -12,7 +12,7 @@ The Epi Info 3 reader follows CDC's own code for upgrading projects to Epi Info 
 
 The `.rec` reader is checked against R's `foreign` package, which gives the same answers apart from text such as `0x1A` that R takes for a number. All 71 `.rec` files that came with Epi Info 6 open without a problem, and the four datasets that Epi Info 7 still includes unchanged match it exactly. The reader also gives the same 189 records as a Stata copy of a published low birth weight study.
 
-EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones.
+EpiData's own sample project reads correctly, but it is in the first version of the format. The layout of later versions was worked out by reading EpiData's published source code, and none of that code was copied. They were tested on files made to match it, not on real ones.
 
 The REDCap reader is checked on the test projects published with [REDCapR](https://github.com/OuhscBbmc/REDCapR), which have both the XML file and REDCap's own CSV export. The answers in the two agree, except in a few projects that were changed between one export and the other. Another 28 projects, mostly REDCap's own test material, open without a problem.
 
@@ -35,4 +35,4 @@ Projects were also opened in Epi Info 7.2.7.0. Its own code read copies of the 1
 
 What hasn't been done is to open the results in EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves.
 
-None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.
+The samples kept with the source are invented, or are teaching data that CDC already publishes. Some of those come from real studies, without names. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.

@@ -253,7 +253,7 @@ def test_r_numbers_too_big_for_its_integers(tmp_path):
 
 
 def test_r_mentions_codes_for_missing_answers(tmp_path):
-    assert said(one("option", [1], [*YES, Choice(9, "Unknown", True)]).save(tmp_path / "a.rds"), "codes for missing answers") and one("option", [1], YES).save(tmp_path / "a.rds") == []
+    assert said(one("option", [1], [*YES, Choice(9, "Unknown", True)]).save(tmp_path / "a.rds"), "codes for missing answers") and not said(one("option", [1], YES).save(tmp_path / "a.rds"), "missing answers")
 
 
 def test_r_saves_the_form_asked_for(tmp_path):

@@ -9,7 +9,7 @@ from .access import AccessFile
 from .model import Choice, Field, FileError, Form, PasswordError, Project
 
 __version__ = "0.1.0"
-__all__ = ["AccessFile", "Choice", "Field", "FileError", "Form", "PasswordError", "Project", "open"]
+__all__ = ["AccessFile", "Choice", "Field", "FileError", "Form", "PasswordError", "Project"]  # not open, which would hide Python's own
 
 
 def open(path, password: str | None = None, encoding: str | None = None, years_from: int | None = None, dictionary=None) -> Project:

@@ -21,7 +21,7 @@ def read(path) -> Project:
     try:
         import pyreadr
     except ImportError:
-        raise FileError("R's files need another library. Install it with: pip install epifiles[r]") from None
+        raise FileError("R's files need another library. Install it with: pip install \"epifiles[r]\"") from None
     try:
         found = pyreadr.read_r(str(path))
     except (pyreadr.custom_errors.LibrdataError, pyreadr.custom_errors.PyreadrError, UnicodeDecodeError, ValueError) as e:
@@ -160,6 +160,9 @@ def write(project, path, form=None, deleted=False):
     for t in tables:
         t = without_numbering(t, project)
         cols = exact(columns(t, notes), t, notes, "R")
+        coded = [c.name for c in cols if c.choices and c.kind in ("number", "text") and any(x.label and x.label != as_text(x.value) for x in c.choices)]
+        if coded:
+            notes.append(f"R keeps what codes mean, not the codes, for these in {t.name}: {', '.join(coded)}.")
         for c in cols:
             if c.kind == "time":
                 notes.append(f"{c.name} in {t.name} is written as text, because R has no type for a time of day.")

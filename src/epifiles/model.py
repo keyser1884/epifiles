@@ -5,6 +5,7 @@ import csv
 import functools
 import io
 import re
+import threading
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from copy import copy
@@ -55,7 +56,7 @@ MOST_PAGES = 10_000
 
 def check_size(path, size: int, packed: int):
     """Refuses a small file that would unzip into something enormous."""
-    if size > 1 << 30 or size > max(32 << 20, 50 * packed):
+    if size > 1 << 30 or size > max(32 << 20, 400 * packed):
         raise FileError(f"{path.name} is too big to unzip safely.")
 
 
@@ -214,7 +215,7 @@ class Form:
         try:
             import pandas as pd
         except ImportError:
-            raise FileError("Tables need pandas, which isn't installed. Install it with: pip install epifiles[pandas]") from None
+            raise FileError("Tables need pandas, which isn't installed. Install it with: pip install \"epifiles[pandas]\"") from None
 
         return pd.DataFrame(self.records(deleted, labels), columns=self._columns())
 
@@ -238,7 +239,12 @@ class Project:
     def __repr__(self):
         return f"Project({self.name!r}, {self.format}, forms={[f.name for f in self.forms]})"
 
+    def __iter__(self):
+        return iter(self.forms)
+
     def __getitem__(self, name: str) -> Form:
+        if not isinstance(name, str):
+            raise TypeError(f"Forms are found by name, such as project[{self.forms[0].name if self.forms else 'cases'!r}]. For one by number, use project.forms[{name!r}].")
         for f in self.forms:
             if f.name.lower() == name.lower():
                 return f
@@ -345,7 +351,7 @@ class _Started(Exception):
 def _refuse_entities(path: Path, data: bytes):
     """Entities can only be defined before the first element, so this stops there. Looking for the word isn't enough, because of encodings."""
     def found(*_):
-        raise FileError(f"{path.name} defines XML entities, which can be used to do harm and aren't needed, so it wasn't read.")
+        raise FileError(f"{path.name} defines XML entities, which this library doesn't accept, for safety.")
 
     def started(*_):
         raise _Started
@@ -417,17 +423,21 @@ def clock(s: str):
         return None
 
 
+_LIMIT = threading.Lock()
+
+
 def read_table(path: Path, encoding: str | None = None, data: bytes | None = None) -> tuple[list[str], list[list[str]]]:
     """A CSV file's headings and its rows. Columns can be separated by semicolons instead of commas."""
     text = decode(path.read_bytes() if data is None else data, encoding).lstrip("\ufeff")
     first = re.sub(r'"[^"]*"', "", text.partition("\n")[0])
-    before = csv.field_size_limit(2**31 - 1)  # answers can be longer than Python expects
-    try:
-        rows = [r for r in csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=";" if first.count(";") > first.count(",") else ",") if r]
-    except csv.Error:
-        raise FileError(f"{path.name} isn't a CSV file, or it's damaged.") from None
-    finally:
-        csv.field_size_limit(before)
+    with _LIMIT:  # answers can be longer than Python expects, and the limit is the whole program's
+        before = csv.field_size_limit(2**31 - 1)
+        try:
+            rows = [r for r in csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=";" if first.count(";") > first.count(",") else ",") if r]
+        except csv.Error:
+            raise FileError(f"{path.name} isn't a CSV file, or it's damaged.") from None
+        finally:
+            csv.field_size_limit(before)
     if not rows:
         return [], []
     wrong = next((n for n, r in enumerate(rows, 1) if len(r) != len(rows[0])), None)

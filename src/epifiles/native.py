@@ -28,6 +28,12 @@ _PARTS = [p.name for p in parts(Field) if p.name not in ("name", "prompt", "type
 _USUAL = Field("", "", "")
 
 
+_KEYS = {"name", "prompt", "type", "choices", "details", *_PARTS}
+_KINDS = {"text", "multiline", "uppercase", "number", "phone", "date", "time", "datetime", "yes/no", "checkbox", "option", "codes", "legal values", "comment legal", "choices", "list", "location", "guid", "mirror",
+          "image", "file", "encrypted", "label", "group", "button", "relate", "grid"}
+_FITS = {"number": (int, float), "date": date, "time": time, "datetime": datetime, "yes/no": (bool, int), "checkbox": (bool, int)}
+
+
 def _pack(v, kind: str = ""):
     if isinstance(v, (datetime, date, time)):
         what = "datetime" if isinstance(v, datetime) else "date" if isinstance(v, date) else "time"
@@ -122,38 +128,57 @@ def from_dict(data: dict, path="project.json") -> Project:
         raise damaged
     if data["epifiles"] > VERSION:
         raise FileError(f"{path.name} was saved by a newer version of this library.")
+    where, by_hand = "", "source" not in data  # this library always says which program the answers came from
     try:
         project = Project(path)
         project.name, project.title, project.format = data.get("name") or path.stem, data.get("title") or "", data.get("source") or ""
         project.programs = {str(k): str(v) for k, v in (data.get("programs") or {}).items()}
         project.links = [{k: d.get(k) for k in ("from_form", "from", "to_form", "to")} for d in data.get("links") or []]
         project.repeating_events = set(data.get("repeating_events", ()))
-        for d in data["forms"]:
-            fields = []
-            for item in d["fields"]:
+        for n, d in enumerate(data["forms"], 1):
+            where = f"form {n}"
+            where = f"the form {d['name']}"
+            fields, odd = [], []
+            for m, item in enumerate(d["fields"], 1):
+                where = f"question {m} of the form {d['name']}"
+                where = f"{item['name']} in the form {d['name']}"
+                if by_hand:
+                    item = {"type": "text", **item}
+                    odd += [f"{item['name']} has {k}, which isn't something a question can have, so it was ignored." for k in item if k not in _KEYS]
+                    if item["type"] not in _KINDS:
+                        odd.append(f"{item['name']} has a type this library doesn't know, {item['type']}, so its answers were left as they are.")
                 more = {p: item[p] for p in _PARTS if p in item}
                 if more.get("position") is not None:
                     more["position"] = tuple(more["position"])
                 details = dict(item.get("details") or {})
                 if "choices" in item:
-                    details["choices"] = [Choice(_unpack(c["value"]), c["label"], c.get("missing", False)) for c in item["choices"]]
+                    details["choices"] = [Choice(_unpack(c["value"]), c.get("label") or "", c.get("missing", False)) for c in item["choices"]]
                 fields.append(Field(item["name"], item.get("prompt") or "", item["type"], details=details, **more))
             kinds = {f.name: f.type for f in fields}
             columns = [*d.get("keys", ["_record"]), *(f.name for f in fields if f.has_answer)]
-            rows = []
-            for r in d.get("records", ()):
+            rows, wrong = [], {}
+            for m, r in enumerate(d.get("records", ()), 1):
+                where = f"record {m} of the form {d['name']}"
                 unknown = r.keys() - set(columns)
                 if unknown:
                     raise FileError(f"{path.name} has answers in {d['name']} to questions it doesn't describe: {', '.join(sorted(unknown))}.")
                 rows.append({c: _unpack(r.get(c), kinds.get(c, "")) for c in columns})
+                for c in r if by_hand else ():
+                    v = rows[-1][c]
+                    if v is not None and not isinstance(r[c], dict) and not isinstance(v, _FITS.get(kinds.get(c), object)):
+                        wrong.setdefault(c, []).append(m)
+            odd += [f"{c} has {len(at)} answers that don't fit its type, left as they are. The first is in record {at[0]}." for c, at in wrong.items()]
             if "keys" not in d and all(r["_record"] is None for r in rows):  # written by hand, or by another program
                 rows = [{**r, "_record": n} for n, r in enumerate(rows, 1)]
             form = Form(d["name"], fields, d.get("pages"), d.get("check_code") or "", d.get("parent"), rows, d.get("keys", ["_record"]), d.get("id", None if "keys" in d else "_record"), d.get("parent_id"))
-            form.title, form.notes = d.get("title") or "", list(d.get("problems", ()))
+            form.title, form.notes = d.get("title") or "", [*d.get("problems", ()), *odd]
             project.forms.append(form)
     except (KeyError, TypeError, ValueError, AttributeError, binascii.Error) as e:
         if isinstance(e, FileError):
             raise
+        if where:
+            what = f"{e.args[0]} is missing" if isinstance(e, KeyError) else "something isn't written as it should be"
+            raise FileError(f"{path.name} can't be read: {what} in {where}.") from None
         raise damaged from None
     project.link_grids()
     return project

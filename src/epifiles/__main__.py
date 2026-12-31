@@ -52,6 +52,9 @@ def main(argv=None) -> int:
         if a.folder:
             for name, n in project.export(a.folder, a.deleted, a.labels).items():
                 print(f"Wrote {name}.csv, {n} rows")
+            for form in project.forms:
+                if not form.has_records:
+                    print(f"  Note: {form.name} has no table of answers, so there's no file for it")
         if a.save:
             more = {k: getattr(a, k) for k in ("form", "org_unit", "date", "labels") if getattr(a, k)}
             if a.format == "edp7" or a.format is None and a.save.lower().endswith(".edp7"):
@@ -60,6 +63,8 @@ def main(argv=None) -> int:
                 print(f"  Note: {note}")
             print(f"Saved {a.save}")
     except (OSError, ValueError) as e:
+        if "Say which one to write" in str(e):
+            e = f"{e} Use --form for that."
         print(e, file=sys.stderr)
         return 1
     return 0

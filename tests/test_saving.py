@@ -1,5 +1,6 @@
 """Writes invented records in each format, and reads them back."""
 import json
+import re
 import struct
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -194,7 +195,7 @@ def test_r(tmp_path):
     assert (got[0]["sex"], got[1]["sex"], got[2]["sex"], got[0]["arm"]) == ("Male", "Unknown", None, "Active")
     same = ["name", "age", "weight", "born", "seen", "notes", "big"]
     assert [[r[k] for k in same] for r in got] == [[r.get(k) for k in same] for r in (FIRST, SECOND, {})]
-    assert [r["ill"] for r in got] == [True, False, None] and got[0]["woke"] == "06:30:05" and len(notes) == 2
+    assert [r["ill"] for r in got] == [True, False, None] and got[0]["woke"] == "06:30:05" and len(notes) == 3
 
 
 def test_one_form_to_a_file(tmp_path):
@@ -264,3 +265,61 @@ def test_the_file_a_project_was_read_from_is_not_replaced(tmp_path):
     epifiles.open(tmp_path / "s.prj").save(tmp_path / "s.json")
     p = epifiles.open(tmp_path / "s.json")
     p.save(tmp_path / "s.json")  # its own format is for working in
+
+
+# From a first-time user's review
+
+
+def test_json_written_by_hand_says_what_is_wrong_with_it(tmp_path):
+    def read(form):
+        (tmp_path / "a.json").write_text(json.dumps({"epifiles": 1, "forms": [{"name": "t", **form}]}), encoding="utf-8")
+        return epifiles.open(tmp_path / "a.json")["t"]
+
+    f = read({"fields": [{"name": "n", "type": "number", "requried": True}, {"name": "d", "type": "date"}, {"name": "x", "type": "dates"}, {"name": "y"}, {"name": "s", "type": "option", "choices": [{"value": "a"}]}],
+              "records": [{"n": "abc", "d": "01/02/2024", "x": "2024-02-29", "y": "z", "s": "a"}, {"n": 1, "d": "2024-02-01"}]})
+    assert [r["n"] for r in f.records()] == ["abc", 1] and len(f.problems) == 4
+    for word, name in (("requried", "n"), ("dates", "x"), ("don't fit", "n"), ("don't fit", "d")):
+        assert any(word in p and p.startswith(name + " has") for p in f.problems)
+    with pytest.raises(epifiles.FileError, match="name is missing in question 2 of the form t"):
+        read({"fields": [{"name": "a"}, {"type": "text"}]})
+    with pytest.raises(epifiles.FileError, match="record 1 of the form t"):
+        read({"fields": [{"name": "a"}], "records": [{"a": [1]}]})
+
+
+def test_the_examples_in_json_md(tmp_path):
+    from pathlib import Path
+
+    found = re.findall(r"```json\n(.*?)```", (Path(__file__).parents[1] / "JSON.md").read_text(encoding="utf-8"), re.S)
+    whole = json.loads(found[0])
+    whole["forms"].append(json.loads(found[1]))
+    (tmp_path / "a.json").write_text(json.dumps(whole), encoding="utf-8")
+    p = epifiles.open(tmp_path / "a.json")
+    assert len(p["cases"].records()) == 2 and p["visits"].records()[0]["weight"] == 21.5 and not p["cases"].problems + p["visits"].problems
+    assert p.save(tmp_path / "a.db") and epifiles.open(tmp_path / "a.db")["visits"].is_related
+
+
+def test_companion_files_that_were_there_are_mentioned(tmp_path):
+    p = Project("p", [Form("t", [Field("a", "", "text")], records=[{"a": "1"}])])
+    (tmp_path / "a.csv").write_text("old", encoding="utf-8")
+    (tmp_path / "a.dictionary.csv").write_text("mine", encoding="utf-8")
+    assert any("a.dictionary.csv was there already" in n for n in p.save(tmp_path / "a.csv", "redcap"))
+
+
+def test_very_even_answers_can_be_read_back_from_excel(tmp_path):
+    fields = [Field(f"q{n}", "", "yes/no") for n in range(60)]
+    Project("p", [Form("t", fields, records=[{f.name: False for f in fields}] * 27000)]).save(tmp_path / "a.xlsx")
+    from epifiles.xlsx import read
+
+    assert len(next(iter(read(tmp_path / "a.xlsx").values()))) >= 27000
+
+
+def test_r_says_that_codes_are_replaced(tmp_path):
+    p = Project("p", [Form("t", [Field("s", "", "option", details={"choices": [Choice("1", "Male")]})], records=[{"s": "1"}])])
+    assert any("not the codes" in n for n in p.save(tmp_path / "a.rds"))
+
+
+def test_forms_are_found_by_name(capsys):
+    p = Project("p", [Form("t", [Field("a", "", "text")], records=[])])
+    assert [f.name for f in p] == ["t"] and "open" not in epifiles.__all__
+    with pytest.raises(TypeError, match="project.forms"):
+        p[0]

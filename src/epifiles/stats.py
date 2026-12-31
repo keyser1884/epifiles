@@ -17,7 +17,7 @@ def _library():
     try:
         import pyreadstat
     except ImportError:
-        raise FileError("Stata, SPSS and SAS files need another library. Install it with: pip install epifiles[stats]") from None
+        raise FileError("Stata, SPSS and SAS files need another library. Install it with: pip install \"epifiles[stats]\"") from None
     return pyreadstat
 
 

@@ -40,7 +40,7 @@ FORMATS = {
 
 
 # Files with the same name that a writer replaces, keeps something from or takes away
-_BESIDE = {"rec": (".chk",), "epiinfo7": (".prj",), "dbase": (".dbt", ".fpt"), "cspro": (".dat", ".dcf")}
+_BESIDE = {"rec": (".chk",), "epiinfo7": (".prj",), "dbase": (".dbt", ".fpt", ".cpg"), "cspro": (".dat", ".dcf")}
 
 
 def save(project, path, format: str | None = None, **more) -> list[str]:
@@ -91,6 +91,8 @@ def save(project, path, format: str | None = None, **more) -> list[str]:
             if f.name != path.name and (path.parent / f.name).exists() and not path.exists():
                 raise FileError(f"Saving {path.name} also writes {f.name}, and there's already a file called that. Choose another name.")
         for f in draft.iterdir():
+            if f.name != path.name and f.name not in beside and (path.parent / f.name).exists():
+                notes.append(f"{f.name} was there already, and was replaced along with {path.name}.")
             os.replace(f, path.parent / f.name)
             beside.discard(f.name)
         for name in beside:
