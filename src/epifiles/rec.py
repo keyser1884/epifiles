@@ -6,6 +6,7 @@ question. Then come the records: all the answers run together, cut into lines of
 from __future__ import annotations
 
 import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -226,7 +227,7 @@ def read_checks(text: str, fields: list[Field]) -> list[str]:
         missing = {_plain(f, m) for m in f.details.get("missing", ())}
         entries = f.details.get("labels") or ([(v, v) for v in f.details.get("legal", ())] if f.lower is None and f.upper is None else [])
         known = {_plain(f, v) for v, _ in entries}
-        entries = [*entries, *((m, m) for m in f.details.get("missing", ()) if _plain(f, m) not in known)]
+        entries = [*entries, *((m, as_text(_plain(f, m))) for m in f.details.get("missing", ()) if _plain(f, m) not in known)]
         if entries and f.has_answer:
             f.details["choices"] = [Choice(_plain(f, v), label, _plain(f, v) in missing) for v, label in entries]
     return problems
@@ -288,6 +289,12 @@ def write_rec(project, path, form: str | None = None, deleted: bool = False) -> 
                 block.append("  MISSINGVALUE " + " ".join(quote(m) for m in missing[:3]))
                 if len(missing) > 3:
                     notes.append(f"EpiData allows three codes for missing answers, and {c.name} has {len(missing)}. The others are ordinary answers now.")
+        elif c.choices and c.kind == "date":
+            days = [x.value for x in c.choices if x.missing and isinstance(x.value, date)][:3]
+            if days:
+                block.append("  MISSINGVALUE " + " ".join(_layout(Column(c.name, c.field, "date", days, []), t, plain, [])[2]))
+            if len(days) < len(c.choices):
+                notes.append(f"What some answers to {c.name} mean was left out, because a .chk file can only say that three dates stand for a missing answer.")
         if c.kind == "number" and any(number(x or "") is not None for x in (c.field.lower, c.field.upper)):
             block.append("  RANGE " + " ".join(x if number(x or "") is not None else end for x, end in ((c.field.lower, "-INFINITY"), (c.field.upper, "INFINITY"))))
         if c.field.required:

@@ -187,7 +187,7 @@ def write_xlsx(project, path, deleted=False):
             n += 1
             name = base[: 30 - len(str(n))] + f"_{n}"
         taken.add(name.lower())
-        cols = columns(t, notes)
+        cols = columns(t, notes, gaps=True)
         # Unlike most formats, a column here can have cells of different types
         rows = t.records(True)
         finite(cols, t, notes, labels=True)

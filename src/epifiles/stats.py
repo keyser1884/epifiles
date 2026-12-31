@@ -7,7 +7,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from .model import Choice, Field, FileError, Project
-from .saving import columns, exact, finite, one_table, rename, without_numbering
+from .saving import as_text, columns, exact, finite, one_table, rename, without_numbering
 from .tables import headings, make_form
 
 _READERS = {".dta": ("read_dta", "Stata"), ".sav": ("read_sav", "SPSS"), ".zsav": ("read_sav", "SPSS"), ".por": ("read_por", "SPSS"), ".sas7bdat": ("read_sas7bdat", "SAS"), ".xpt": ("read_xport", "SAS")}
@@ -76,9 +76,9 @@ def _plain(v):
 
 def _coded(c, notes, program):
     """The column with its codes as numbers if every one of them is a number, since that's the only kind Stata can label."""
-    whole = lambda s: isinstance(s, str) and re.fullmatch(r"0|-?[1-9]\d*", s, re.A)  # noqa: E731
+    whole = lambda s: isinstance(s, str) and re.fullmatch(r"0|-?[1-9]\d{0,15}", s, re.A) and abs(int(s)) <= 2**53  # noqa: E731
     if c.choices and c.kind == "text":
-        if all(whole(x.value) for x in c.choices) and all(v is None or whole(v) for v in c.values):
+        if not all(x.missing for x in c.choices) and all(whole(x.value) for x in c.choices) and all(v is None or whole(v) for v in c.values):
             c.kind, c.values = "number", [None if v is None else int(v) for v in c.values]
             c.choices = [Choice(int(x.value), x.label, x.missing) for x in c.choices]
         elif program == "Stata":
@@ -113,7 +113,7 @@ def _finish(write, *given, **more):
     """Runs one of pyreadstat's writers, whose errors are its own kind."""
     try:
         write(*given, **more)
-    except (_library().ReadstatError, OverflowError, UnicodeError) as e:
+    except (_library().ReadstatError, _library().PyreadstatError, OverflowError, UnicodeError) as e:
         raise FileError(f"The program's format can't hold this project: {e}") from None
 
 
@@ -126,6 +126,10 @@ def _write(project, path, form, deleted, program, limit):
     cols = [_coded(c, notes, program) for c in exact(finite(columns(table, notes, gaps=True), table, notes, labels=program != "SAS"), table, notes, program)]
     if not cols:
         raise FileError(f"{table.name} has no columns to write.")
+    for c in cols:
+        if c.choices and c.kind in ("date", "time", "datetime"):
+            notes.append(f"{c.name} is a {c.kind}, and what some of its answers mean, such as {as_text(c.choices[0].value)}, was left out.")
+            c.choices = []
     names = rename(cols, limit, notes, program, plain=program != "SPSS", reserved=_RESERVED[program])
     if program != "Stata":
         _shorten(cols, table, notes, program)
@@ -194,8 +198,14 @@ def write_spss(project, path, form=None, deleted=False):
 
 def write_sas(project, path, form=None, deleted=False):
     notes, table, cols, names, frame, labels = _write(project, path, form, deleted, "SAS", 32)
-    if cols[0].values and all(c.kind == "text" and not (c.values[-1] or "").strip() for c in cols):
-        notes.append("The last record is blank, and SAS transport files have no way to show that, so it will be missing.")
+    blank = 0
+    if all(c.kind == "text" for c in cols):
+        for row in zip(*(reversed(c.values) for c in cols)):
+            if any((v or "").strip(" ") for v in row):
+                break
+            blank += 1
+    if blank:
+        notes.append(f"The last {f'{blank} records are' if blank > 1 else 'record is'} blank, and SAS transport files have no way to show that, so {'they' if blank > 1 else 'it'} will be missing.")
     if any(c.choices for c in cols):
         notes.append("SAS transport files hold the questions but not what the codes mean.")
     long = any(isinstance(v, str) and len(v.encode("utf-8", "replace")) > 200 for c in cols for v in c.values) or any(x and len(x) > 40 for x in labels)

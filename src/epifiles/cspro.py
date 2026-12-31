@@ -943,6 +943,9 @@ def _lost(levels: list[_Level], notes: list[str]):
             gone = sum(r[t.parent_column] not in own for r in t._rows)
             if gone:
                 notes.append(f"{gone} records in {t.name} don't belong to any in {level.form.name}, and were left out.")
+        unmarked = [i.name for i in [*level.ids, *(i for r in level.records for i in r.items)] if not i.sets and not i.numeric and any(c.missing for c in i.choices)]
+        if unmarked:
+            notes.append(f"CSPro can only mark numbers as standing for a missing answer, so these have ordinary answers instead: {', '.join(unmarked)}.")
         if n + 1 < len(levels):
             t = levels[n + 1].form
             gone = sum(r[t.parent_column] not in own for r in t._rows)

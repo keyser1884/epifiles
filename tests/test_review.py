@@ -427,3 +427,73 @@ def test_dbase_7_whole_numbers(tmp_path):
     for version in (0x8C, 4):
         (tmp_path / "a.dbf").write_bytes(struct.pack("<4BIHH", version, 124, 1, 1, 2, 68 + 48 + 1, 5) + bytes(56) + column + b"\r" + rows)
         assert [r["Count"] for r in epifiles.open(tmp_path / "a.dbf").forms[0].records()] == [34, -5]
+
+
+# From the second review
+
+
+@pytest.mark.parametrize("name", ["a.sav", "a.dta", "a.xpt"])
+def test_long_ids_are_not_rounded_because_of_their_codes(tmp_path, name):
+    long = "123456789012345678"
+    for field in (F("i", "text", [("9", "9", True)]), F("i", "option", [("9", "Nine"), (long, "Long")])):
+        q, _ = again(one([field], [{"i": long}, {"i": "9"}]), tmp_path / name)
+        assert [r["i"] for r in q.forms[0].records()] == [long, "9"]
+
+
+def test_long_ids_still_match_their_children_in_epidata(tmp_path):
+    a = Form("A", [F("n", "number")], key_columns=["id"], id_column="id", records=[{"id": 1, "n": 1}, {"id": 2**60, "n": 2}])
+    b = Form("B", [F("m", "number")], parent="A", key_columns=["up"], parent_column="up", records=[{"up": 1, "m": 3}])
+    q, notes = again(Project("x", [a, b]), tmp_path / "a.epx")
+    up, down = q["A"].records(), q["B"].records()
+    assert [r["id"] for r in up] == ["1", str(2**60)] and down[0]["id"] == "1" and any("written as text" in n for n in notes)
+
+
+def test_missing_codes_on_dates(tmp_path):
+    from datetime import date
+
+    for rows in ([{"d": date(2020, 2, 1)}, {"d": date(1909, 9, 9)}], [{"d": None}]):
+        p = one([F("d", "date", [(date(1909, 9, 9), "", True)]), F("n", "number")], [{**r, "n": 1} for r in rows])
+        q, _ = again(p, tmp_path / "a.rec")
+        assert q.forms[0]["d"].type == "date" and [(c.value, c.missing) for c in q.forms[0].choices("d")] == [(date(1909, 9, 9), True)]
+        for name in ("a.sav", "a.dta", "a.xpt"):
+            r, notes = again(q, tmp_path / name)
+            assert [x["d"] for x in r.forms[0].records()] == [x["d"] for x in rows] and any("what some of its answers mean" in n for n in notes)
+        assert [x["d"] for x in q.forms[0].records(labels=True)] == [x["d"] for x in rows]
+
+
+def test_text_codes_for_missing_answers_in_cspro_are_mentioned(tmp_path):
+    _, notes = again(one([F("a", "option", [("a", "A"), ("x", "Unknown", True)])], [{"a": "a"}]), tmp_path / "a.csdb")
+    assert any("can only mark numbers" in n for n in notes)
+
+
+def test_notes_say_only_what_happened(tmp_path):
+    q, notes = again(one([F("age", "number", [(99, "99", True)])], [{"age": 5}]), tmp_path / "a.xlsx")
+    assert q.forms[0].choices("age")[0].missing and not any("ordinary" in n for n in notes)
+    _, notes = again(one([F("a")], [{"a": "x"}, {}, {}]), tmp_path / "a.xpt")
+    assert any("last 2 records are blank" in n for n in notes)
+
+
+def test_a_question_called_uniquekey_is_not_the_order(tmp_path):
+    q, _ = again(one([F("UniqueKey", "number"), F("a")], [{"UniqueKey": 3, "a": "first"}, {"UniqueKey": 1, "a": "second"}]), tmp_path / "a.db")
+    assert [r["a"] for r in q.forms[0].records()] == ["first", "second"]
+
+
+def test_dbase_7_blanks_and_timestamps(tmp_path):
+    import struct
+
+    columns = b"".join(struct.pack("<32scBB13x", n, k, w, 0) for n, k, w in ((b"N", b"I", 4), (b"T", b"@", 8), (b"C", b"C", 1)))
+    rows = b" " + bytes(4) + struct.pack(">d", 6.3e13) + b"x" + b" " + struct.pack(">I", 2**31) + bytes(8) + b"y"
+    (tmp_path / "a.dbf").write_bytes(struct.pack("<4BIHH", 4, 124, 1, 1, 2, 68 + 144 + 1, 14) + bytes(56) + columns + b"\r" + rows)
+    f = epifiles.open(tmp_path / "a.dbf").forms[0]
+    assert [(r["N"], r["T"], r["C"]) for r in f.records()] == [(None, None, "x"), (0, None, "y")] and any("weren't read: T" in n for n in f.notes + f.problems)
+
+
+def test_json_leaves_out_links_to_records_that_are_not_there(tmp_path):
+    p = epifiles.open(DATA / "EColi.mdb")
+    p.save(tmp_path / "a.json")
+    data = json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))
+    data["forms"][0]["records"].pop(0)
+    (tmp_path / "b.json").write_text(json.dumps(data), encoding="utf-8")
+    notes = epifiles.open(tmp_path / "b.json").save(tmp_path / "c.json")
+    left = json.loads((tmp_path / "c.json").read_text(encoding="utf-8"))["links"]
+    assert len(left) < 5 and f"{5 - len(left)} links between records" in notes[0]

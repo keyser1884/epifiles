@@ -199,7 +199,7 @@ def columns(form: Form, notes: list[str], rows: list[dict] | None = None, pictur
         if choices and not gaps and all(x.missing for x in choices) and f.type not in ("option", "codes", "legal values", "comment legal", "choices"):
             notes.append(f"{f.name} in {form.name} has codes for missing answers but no list of the others, so they're ordinary answers now: {', '.join(code_text(x.value) for x in choices[:5])}.")
             choices = []
-        if choices and all(v is None for v in values):
+        if choices and all(v is None for v in values) and kind not in ("date", "time", "datetime"):
             kind = "text" if any(isinstance(x.value, str) for x in choices) else "number"
         # A list can have its codes as text when the answers are numbers, or the other way round
         if choices and kind == "number" and any(isinstance(x.value, str) for x in choices):
@@ -271,6 +271,20 @@ def exact(cols: list[Column], form: Form, notes: list[str], program: str, most: 
             c.kind, c.values = "text", [None if v is None else code_text(v) for v in c.values]
             c.choices = [Choice(code_text(x.value), x.label, x.missing) for x in c.choices]
     return cols
+
+
+def same_keys(tables: list[Form], above: dict, notes: list[str], program: str, most: int = 2**53):
+    """Makes the IDs of a form and the ones that forms belonging to it give for it text, if any has to be, so that they still match."""
+    for t in tables:
+        family = [(t, t.id_column)] + [(x, x.parent_column) for x in tables if above[x.name] == t.name]
+        family = [(x, k) for x, k in family if k]
+        if not t.id_column or len(family) < 2:
+            continue
+        ids = [r[k] for x, k in family for r in x._rows if r[k] is not None]
+        if any(isinstance(v, str) for v in ids) and any(not isinstance(v, str) for v in ids) or any(isinstance(v, int) and abs(v) > most for v in ids):
+            notes.append(f"{t.id_column} in {t.name} has IDs that {program} would round or that aren't all of one type, so they were written as text.")
+            for x, k in family:
+                x._rows = [{**r, k: None if r[k] is None else code_text(r[k])} for r in x._rows]
 
 
 def iso_day(s) -> date | None:

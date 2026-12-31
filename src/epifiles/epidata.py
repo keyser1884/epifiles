@@ -14,7 +14,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from .model import Choice, Field, FileError, Form, Project, check_size, clock, day, number, read_xml
-from .saving import Column, as_text, code_text, columns, digits, exact, finite, limits, parents, rename
+from .saving import Column, as_text, code_text, columns, digits, exact, finite, limits, parents, rename, same_keys
 
 TYPES = {"ftBoolean": "yes/no", "ftInteger": "number", "ftAutoInc": "number", "ftFloat": "number", "ftDMYDate": "date", "ftMDYDate": "date", "ftYMDDate": "date", "ftDMYAuto": "date", "ftMDYAuto": "date",
          "ftYMDAuto": "date", "ftTime": "time", "ftTimeAuto": "time", "ftUpperString": "uppercase", "ftString": "text", "ftMemo": "multiline"}
@@ -187,6 +187,7 @@ def write_epidata(project, path, deleted: bool = False) -> list[str]:
     tables = project.tables_to_save(deleted)
     above, now = parents(tables), datetime.now().strftime("%Y/%m/%d %H:%M:%S")
     files, sets, ids, keys = [], [], {}, {}
+    same_keys(tables, above, notes, "EpiData")
     order = []
 
     def add(t):  # each form after the one it belongs to, whose key it needs

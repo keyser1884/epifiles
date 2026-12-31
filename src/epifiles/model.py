@@ -186,7 +186,8 @@ class Form:
         return records
 
     def _label(self, f: Field, meaning: dict, value):
-        return meaning.get(value, value)
+        said = meaning.get(value, value)
+        return value if not isinstance(value, bool) and said == str(value) else said  # a list that only repeats its codes says nothing about them
 
     def choices(self, name: str) -> list[Choice]:
         """The answers a question allows, in the order stored, if it has a list of them."""

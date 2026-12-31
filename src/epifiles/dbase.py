@@ -71,16 +71,20 @@ def read(path, encoding: str | None = None) -> Project:
         answers = []
         for f, (code, where, width) in zip(fields, places):
             raw = row[where : where + width]
+            blank = long_names and (code == "@" or code in "I+" and not any(raw))  # a real 0 has its first bit set
             if long_names and code in "I+" and len(raw) == 4 and any(raw):  # the first bit is 0 for negative numbers
                 raw = struct.pack("<i", struct.unpack(">I", raw)[0] - 2**31)
-            v, understood = _answer(code, raw, encoding, memo, f.details["decimals"])
+            v, understood = (None, True) if blank else _answer(code, raw, encoding, memo, f.details["decimals"])
             if not understood:
                 odd.setdefault(f.name, []).append(n + 1)
             answers.append(v)
         rows.append(answers)
     form = make_form(path.stem, fields, rows)
     form.notes = [f"{name} has {len(where)} answers that don't fit its type, left as text. The first is in record {where[0]}." for name, where in odd.items()] + memo.notes
-    unsure = [f.name for f, (code, _, _) in zip(fields, places) if long_names and code in "O@"]
+    unsure = [f.name for f, (code, _, _) in zip(fields, places) if long_names and code == "O"]
+    unread = [f.name for f, (code, _, _) in zip(fields, places) if long_names and code == "@"]
+    if unread:
+        form.notes.append(f"dBase 7's documentation doesn't say exactly how dates with a time are stored, so these weren't read: {', '.join(unread)}.")
     if unsure:
         form.notes.append(f"dBase 7's documentation doesn't say exactly how these are stored, so check them: {', '.join(unsure)}.")
     whole = max(0, len(data) - start) // size

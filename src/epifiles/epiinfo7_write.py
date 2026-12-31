@@ -89,7 +89,7 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
         if len(set(v.ids)) < len(v.ids):
             v.ids = [str(uuid.uuid5(_SPACE, f"{project.name}\x1f{t.name}\x1f{n}\x1frow")) for n in range(len(raw))]
         keys[t.name] = v.known = dict(reversed([*zip(raw, v.ids)]))
-        before = [r.get("UniqueKey") for r in t._rows]
+        before = [r.get("UniqueKey") if "UniqueKey" in t.key_columns else None for r in t._rows]
         good = all(type(k) is int and 0 < k < 2**31 for k in before) and len(set(before)) == len(before)
         v.numbers = before if good else list(range(1, len(v.ids) + 1))
         if t.parent_column:

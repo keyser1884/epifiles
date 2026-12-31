@@ -97,18 +97,22 @@ def to_dict(project: Project, deleted: bool = False) -> dict:
         if form.problems:
             out["problems"] = list(form.problems)
         forms.append(out)
-    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), **({"links": links} if (links := getattr(project, "links", None)) else {}), "forms": forms}
+    kept = {(d["name"], repr(r.get(d["id"]))) for d in forms if d["id"] for r in d["records"]}
+    links = [k for k in getattr(project, "links", None) or [] if {(k["from_form"], repr(k["from"])), (k["to_form"], repr(k["to"]))} <= kept]
+    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), **({"links": links} if links else {}), "forms": forms}
 
 
 def write(project: Project, path, deleted: bool = False) -> list[str]:
-    text = json.dumps(to_dict(project, deleted), ensure_ascii=False, indent=1, allow_nan=False)
+    data = to_dict(project, deleted)
+    text = json.dumps(data, ensure_ascii=False, indent=1, allow_nan=False)
     # Unpaired surrogates can turn up in damaged text, and UTF-8 has no way to store them
     try:
         raw = text.encode("utf-8")
     except UnicodeEncodeError:
         raw = json.dumps(json.loads(text), indent=1).encode("ascii")
     Path(path).write_bytes(raw)
-    return []
+    lost = len(getattr(project, "links", None) or []) - len(data.get("links", ()))
+    return [f"{lost} links between records were left out, because a record at one end isn't in the copy."] if lost else []
 
 
 def from_dict(data: dict, path="project.json") -> Project:
