@@ -1,0 +1,69 @@
+"""The packages were encrypted by .NET, which Epi Info uses. tools/make_data_package_tests.py made them."""
+from datetime import date, datetime, time
+from pathlib import Path
+
+import pytest
+
+import epifiles
+from epifiles import aes
+
+DATA = Path(__file__).parent / "data"
+PASSWORD = "Pässword 1"
+A, C = "aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000003"
+
+
+@pytest.mark.parametrize("size, coded", [(16, "69c4e0d86a7b0430d8cdb78070b4c55a"), (24, "dda97ca4864cdfe06eaf70a0ec0d7191"), (32, "8ea2b7ca516745bfeafc49904b496089")])
+def test_aes_matches_the_examples_in_the_standard(size, coded):
+    # The examples are single blocks with no padding, so the starting value is chosen to turn the answer into padding
+    plain = bytes.fromhex("00112233445566778899aabbccddeeff")
+    assert aes.decrypt(bytes.fromhex(coded), bytes(range(size)), bytes(b ^ 16 for b in plain)) == b""
+    with pytest.raises(ValueError):
+        aes.decrypt(bytes.fromhex(coded), bytes(range(size)), bytes(16))
+    for bad in (b"", bytes(15)):
+        with pytest.raises(ValueError):
+            aes.decrypt(bad, bytes(size), bytes(16))
+
+
+@pytest.mark.parametrize("name", ["package", "package_old"])
+def test_a_package(name):
+    p = epifiles.open(DATA / f"{name}.edp7", PASSWORD)
+    form = p["Cases"]
+    first, last = form.records()
+    assert first == {"GlobalRecordId": A, "FKEY": None, "RecStatus": 1, "Name": " Zoë Ωmega 😀 & <co> ", "Age": 34.5, "Born": date(1989, 2, 28), "Woke": time(7, 15), "Seen": datetime(2024, 2, 29, 23, 59, 58),
+                     "Ill": True, "Fever": True, "Sex": "F", "Choice": 0, "Photo": b"\x89PNG\r\n\x1a\n", "Notes": "two\nlines"}
+    assert (last["GlobalRecordId"], last["Age"], last["Ill"], last["Fever"], last["Name"]) == (C, "old", False, False, None)
+    assert len(form.problems) == 1 and form.problems[0].startswith("Age has 1 answers") and C in form.problems[0]
+    assert [r["Name"] for r in form.records(deleted=True)][1] == "Gone"
+    assert [(f.name, f.type, f.page) for f in form.fields][3:5] == [("Woke", "time", 2), ("Seen", "datetime", 2)]
+    assert "UniqueKey" not in [f.name for f in form.fields] and len(form.pages) == 2
+    assert form.grid("Doses") == [{"FKEY": A, "Dose": 2.5, "Given": date(2024, 1, 2)}, {"FKEY": A, "Dose": None, "Given": None}]
+    contacts = p["Contacts"]
+    assert contacts.parent == "Cases" and contacts.is_related and not form.is_related
+    assert contacts.records()[0]["FKEY"] == A and contacts.records()[0]["Who"] == "badcharacter"
+
+
+def test_a_package_exports(tmp_path):
+    assert epifiles.open(DATA / "package.edp7", PASSWORD).export(tmp_path) == {"Cases": 2, "Cases_Doses": 2, "Contacts": 1}
+    assert "Photo" not in (tmp_path / "Cases.csv").read_text(encoding="utf-8-sig")
+
+
+def test_a_package_holding_a_whole_project():
+    packed, plain = epifiles.open(DATA / "package_project.edp7", PASSWORD), epifiles.open(DATA / "grids.mdb")
+    assert len(plain.forms) > 1
+    for form in plain.forms:
+        assert packed[form.name].records(deleted=True) == form.records(deleted=True)
+
+
+def test_passwords_and_damage(tmp_path):
+    whole = (DATA / "package.edp7").read_bytes()
+    for password in (None, "", "password 1"):
+        with pytest.raises(epifiles.PasswordError):
+            epifiles.open(DATA / "package.edp7", password)
+    p = tmp_path / "p.edp7"
+    for name in ("package", "package_old"):
+        whole = (DATA / f"{name}.edp7").read_bytes()
+        middle = len(whole) // 32 * 16
+        for bad in (b"", whole[:-16], whole[:-1], whole[:middle] + bytes(16) + whole[middle + 16 :]):
+            p.write_bytes(bad)
+            with pytest.raises(epifiles.FileError):
+                epifiles.open(p, PASSWORD)

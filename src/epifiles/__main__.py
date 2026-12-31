@@ -9,7 +9,7 @@ from . import open as open_file
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="epifiles", description="Reads Epi Info, EpiData and REDCap files. It never changes them.")
-    p.add_argument("project", help="a .prj, .mdb, .accdb, .db, .rec, .epx, .epz, or REDCap .xml or .csv file")
+    p.add_argument("project", help="a .prj, .mdb, .accdb, .db, .edp7, .rec, .epx, .epz, or REDCap .xml or .csv file")
     p.add_argument("folder", nargs="?", help="where to write a CSV file for each form")
     p.add_argument("--deleted", action="store_true", help="include records marked as deleted")
     p.add_argument("--labels", action="store_true", help="write what coded answers mean instead of the codes")

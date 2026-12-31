@@ -88,9 +88,10 @@ class Column:
 class AccessFile:
     """An open Access database. tables lists the names, and rows(name) gives one dictionary per record."""
 
-    def __init__(self, path, password: str | None = None):
+    def __init__(self, path, password: str | None = None, data: bytes | None = None):
+        """data is the database itself, if it came from inside another file. path is then only used for its name."""
         self.path = Path(path)
-        self._data = self.path.read_bytes()
+        self._data = self.path.read_bytes() if data is None else data
         if self._data[4:19] not in (b"Standard Jet DB", b"Standard ACE DB"):
             raise FileError(f"{self.path.name} isn't an Access database.")
         self._old = self._data[0x14] == 0
