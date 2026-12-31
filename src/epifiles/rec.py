@@ -62,7 +62,7 @@ def _answer(f: Field, s: str):
         if v is not None and f.details["decimals"]:
             v = float(v)
     elif f.type == "date":
-        v = day(s, f.details["order"])
+        v = day(s, f.details["order"], f.details["years_from"])
     elif f.type == "time":
         v = clock(s)
     elif f.type in ("yes/no", "checkbox"):
@@ -74,7 +74,7 @@ def _answer(f: Field, s: str):
     return (s, False) if v is None else (v, True)
 
 
-def read(path, encoding: str | None = None) -> Project:
+def read(path, encoding: str | None = None, years_from: int | None = None) -> Project:
     path = Path(path)
     lines = [line.rstrip(b"\r") for line in path.read_bytes().split(b"\x1a")[0].split(b"\n")]
     first = decode(lines[0], encoding)
@@ -86,11 +86,12 @@ def read(path, encoding: str | None = None) -> Project:
     height = max((f.details["y"] for f in fields), default=1) or 1
     for f in fields:
         f.position = (min(f.details["x"] / 80, 1.0), f.details["y"] / height, None, None)
+        f.details["years_from"] = years_from
     if any(f.type == "encrypted" for f in fields):
         notes.append("Encrypted answers can't be read, and are given as None: " + ", ".join(f.name for f in fields if f.type == "encrypted"))
-    short = [f.name for f in fields if f.type == "date" and f.max_length < 10]
+    short = [f.name for f in fields if f.type == "date" and f.max_length < (10 if years_from is None else 8)]
     if short:
-        notes.append("Dates without a full year are left as text: " + ", ".join(short))
+        notes.append("Dates without a full year are left as text: " + ", ".join(short) + (". Open the file with years_from, such as 1930, to say what two-digit years mean." if any(f.max_length == 8 for f in fields if f.name in short) else ""))
         for f in fields:
             f.type = "text" if f.name in short else f.type
     check = next((p for p in path.parent.iterdir() if p.stem.lower() == path.stem.lower() and p.suffix.lower() == ".chk"), None)
@@ -193,7 +194,10 @@ def read_checks(text: str, fields: list[Field]) -> list[str]:
                     while (not values or values[-1].upper() != "END") and i < len(lines):
                         values += _words(lines[i])
                         i += 1
-                    f.details["legal"] = [v for v in values if v.upper() != "END"]
+                    if values and values[0].upper() == "INCLUDE":
+                        problems.append(f"The answers allowed for {f.name} are in another file, {values[1]}, which wasn't read.")
+                    else:
+                        f.details["legal"] = [v for v in values if v.upper() != "END"]
                 elif up.startswith("COMMENT LEGAL"):
                     w = [x for x in w[2:] if x.upper() != "SHOW"]
                     if not w:

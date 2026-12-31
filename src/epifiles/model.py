@@ -197,16 +197,22 @@ def number(s: str):
             return None
 
 
-def day(s: str, order: str):
-    """A full date whose parts are in the given order, such as dmy, or None. A two-digit year isn't a full date."""
+def day(s: str, order: str, years_from: int | None = None):
+    """A full date whose parts are in the given order, such as dmy, or None.
+
+    A two-digit year only counts if years_from says which hundred years it belongs to: from 1930, 29 is 2029.
+    """
     parts = s.replace("-", "/").replace(".", "/").split("/")
     if len(parts) != 3 or not all(p.strip().isdigit() for p in parts):
         return None
     d = dict(zip(order, parts))
-    if len(d["y"].strip()) != 4:
+    year = int(d["y"])
+    if len(d["y"].strip()) == 2 and years_from is not None:
+        year = years_from + (year - years_from) % 100
+    elif len(d["y"].strip()) != 4:
         return None
     try:
-        return datetime(int(d["y"]), int(d["m"]), int(d["d"])).date()
+        return datetime(year, int(d["m"]), int(d["d"])).date()
     except ValueError:
         return None
 

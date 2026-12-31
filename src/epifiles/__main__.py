@@ -14,13 +14,14 @@ def main(argv=None) -> int:
     p.add_argument("--deleted", action="store_true", help="include records marked as deleted")
     p.add_argument("--labels", action="store_true", help="write what coded answers mean instead of the codes")
     p.add_argument("--encoding", help="for old files whose accents come out wrong, such as cp850 for DOS")
+    p.add_argument("--years-from", type=int, metavar="YEAR", help="what two-digit years mean in old files: 1930 means they run from 1930 to 2029")
     p.add_argument("--version", action="version", version=__version__)
     a = p.parse_args(argv)
     try:
         try:
-            project = open_file(a.project, encoding=a.encoding)
+            project = open_file(a.project, None, a.encoding, a.years_from)
         except PasswordError:
-            project = open_file(a.project, getpass.getpass("Password: "), a.encoding)
+            project = open_file(a.project, getpass.getpass("Password: "), a.encoding, a.years_from)
         for form in project.forms:
             print(f"{form.name}: {len(form.pages)} pages, {sum(f.has_answer for f in form.fields)} questions, {len(form.records(a.deleted))} records")
             for problem in form.problems:

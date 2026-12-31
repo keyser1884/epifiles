@@ -31,7 +31,7 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 - Records marked as deleted are left out unless you ask for them with `deleted=True`.
 - After `records()`, `form.problems` lists anything odd, such as an answer that doesn't fit its type. Check it.
 - Codes that stand for no answer, such as 9 for unknown, are left in the records. `choices` says which they are, if the file does.
-- Dates with a two-digit year or none are left as text, because the century would be a guess.
+- Old files often have two-digit years. They are left as text unless you say what they mean: `epifiles.open("old.rec", years_from=1930)` puts them between 1930 and 2029.
 - Epi Info 7 stores a checkbox that was never touched as unticked, so the two can't be told apart.
 
 `epifiles.AccessFile` reads any Access database, not just Epi Info's. It leaves out calculated columns, attachments and lists of multiple values, which Epi Info doesn't use, and `unsupported(table)` names any it left out.
@@ -41,7 +41,8 @@ epifiles EColi.prj my_folder   writes a CSV file for each one
 | Program | Files | |
 |---|---|---|
 | Epi Info 7 | `.prj` with `.mdb`, `.accdb` or `.db` | Yes, but not projects on a database server |
-| | `.edp7` data packages, files from the mobile apps | Not yet |
+| | Files from the mobile apps | Not yet |
+| | `.edp7` data packages | No. They need keys that CDC left out of the published source, as well as the password. Import them into a project with Epi Info 7 and open that |
 | Epi Info 6 and earlier | `.rec`, with its `.chk` | Yes, but not encrypted answers |
 | EpiData 3 and earlier | `.rec`, with its `.chk` | The same |
 | EpiData Manager and EntryClient | `.epx`, `.epz` | Yes, but not encrypted projects |
@@ -55,9 +56,9 @@ For Access, Microsoft's own driver is the reference. This library reads all 2.4 
 
 On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
 
-The `.rec` reader is checked against R's `foreign` package, which gives the same answers apart from text such as `0x1A` that R takes for a number. It also gives the same 189 records as a Stata copy of a published low birth weight study.
+The `.rec` reader is checked against R's `foreign` package, which gives the same answers apart from text such as `0x1A` that R takes for a number. All 71 `.rec` files that came with Epi Info 6 open without a problem, and the four datasets that Epi Info 7 still includes unchanged match it exactly. The reader also gives the same 189 records as a Stata copy of a published low birth weight study.
 
-EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones. The same goes for `.rec` files made by Epi Info 6 itself.
+EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones.
 
 None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.
 

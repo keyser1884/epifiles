@@ -11,14 +11,18 @@ __version__ = "0.1.0"
 __all__ = ["AccessFile", "Choice", "Field", "FileError", "Form", "PasswordError", "Project", "open"]
 
 
-def open(path, password: str | None = None, encoding: str | None = None) -> Project:
-    """Opens a file in any supported format. encoding is only for old files whose accents come out wrong."""
+def open(path, password: str | None = None, encoding: str | None = None, years_from: int | None = None) -> Project:
+    """Opens a file in any supported format.
+
+    encoding is for old files whose accents come out wrong. years_from is for old files whose dates have two-digit
+    years: 1930 means they run from 1930 to 2029.
+    """
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"There's no file at {path}.")
     kind = path.suffix.lower()
     if kind == ".rec":
-        return rec.read(path, encoding)
+        return rec.read(path, encoding, years_from)
     if kind in (".epx", ".epz"):
         return epidata.read(path)
     if kind in (".prj", ".mdb", ".accdb", ".db", ".sqlite"):

@@ -242,3 +242,21 @@ def test_labels_leave_other_codes_alone(tmp_path):
     form = epifiles.open(path).forms[0]
     assert [r["SEX"] for r in form.records(labels=True)] == ["Male", 7]
     assert not form["SEX"].required and form["AGE"].upper == "99"
+
+
+def test_two_digit_years(tmp_path):
+    path = rec(tmp_path, [("BORN", 2, 8, ""), ("SEEN", 11, 8, ""), ("DAY", 2, 5, ""), ("WIDE", 11, 10, "")], [("12/31/30", "31/12/29", "12/31", "01/02/99", "!"), ("02/29/00", "", "", "01/02/1899", "!")])
+    form = epifiles.open(path).forms[0]
+    assert form.records()[0]["BORN"] == "12/31/30" and "years_from" in form.problems[0]
+    form = epifiles.open(path, years_from=1930).forms[0]
+    assert [list(r.values())[2:] for r in form.records()] == [[D(1930, 12, 31), D(2029, 12, 31), "12/31", D(1999, 2, 1)], [D(2000, 2, 29), None, None, D(1899, 2, 1)]]
+    assert form.problems == ["Dates without a full year are left as text: DAY"]
+
+
+def test_chk_in_epi_info_6s_style(tmp_path):
+    path = rec(tmp_path, [("ILL", 1, 1, ""), ("WELL", 1, 1, ""), ("PLACE", 1, 5, "")], [("Y", "N", "x", "!")])
+    (tmp_path / "survey.chk").write_text("*** made by hand\n\nill\n  Comment Legal\n    Y YES\n    N NO, not ill\n  END\nEND\nWELL\n  Comment Legal USE ILL\n  key\n  end \nPlace\nlegal\n include places.txt\nend\nend")
+    form = epifiles.open(path).forms[0]
+    assert form.choices("ILL") == form.choices("WELL") == [Choice("Y", "YES"), Choice("N", "NO not ill")]
+    form.records()
+    assert form.choices("PLACE") == [] and "places.txt" in form.problems[0]
