@@ -462,3 +462,54 @@ def test_forms_without_records_have_no_tables_yet(tmp_path):
     Project("x", [Form("Unused", [Field("a", "", "text")]), Form("Visits", [Field("a", "", "text")], records=[{"a": "x"}])]).save(tmp_path / "a.db")
     p = epifiles.open(tmp_path / "a.db")
     assert [t for t in p.tables if t.startswith(("Unused", "Visits"))] == ["Visits2", "Visits"] and [len(f.records()) for f in p.forms] == [0, 1]
+
+
+# ---------------------------------------------------------------- forms that belong to each other in EpiData
+
+def _families(p):
+    """Who each record of the second form belongs to, and so on down, by what people called them."""
+    from epifiles.saving import parents
+
+    out, above = [], parents(p.forms)
+    for f in p.forms:
+        up = next((x for x in p.forms if x.name == above[f.name]), None)
+        if up is not None:
+            said = {r[up.id_column]: next((v for k, v in r.items() if k.lower() in ("who", "seen")), None) for r in up.records(True)}
+            out.append(sorted((next(v for k, v in r.items() if k.lower() in ("seen", "drug")), said.get(r[f.parent_column])) for r in f.records(True)))
+    return out
+
+
+def _linked(tmp_path, keys=("house",), again=False):
+    """Two or three forms, whose keys are one question, or two that only count together."""
+    F = lambda n, t="number": Field(n, "", t)  # noqa: E731
+    a = Form("People", [F("house"), F("person"), F("who", "text")], records=[{"house": h, "person": n, "who": w} for h, n, w in ([(7, 1, "Ann"), (5, 1, "Bob")] if len(keys) == 1 else [(7, 1, "Ann"), (7, 2, "Bob")])])
+    b = Form("Visits", [F("house"), F("person"), F("seen", "text")], records=[{"house": 7, "person": 2 if len(keys) == 2 else 1, "seen": "x"}, {"house": 5 if len(keys) == 1 else 7, "person": 1, "seen": "y"}, {"house": 7, "person": 1, "seen": "z"}])
+    Project("p", [a, b]).save(tmp_path / "a.epx")
+    text = (tmp_path / "a.epx").read_text(encoding="utf-8")
+    text = re.sub(r"<KeyFields>.*?</KeyFields>", "", text).replace("</Sections>", "</Sections><KeyFields>" + "".join(f'<Key fieldRef="{k}"/>' for k in keys) + "</KeyFields>")
+    text = re.sub(r"<Relations>.*</Relations>", '<Relations><Relation id="r0" dataFileRef="datafile_id_0"><Relations><Relation id="r1" dataFileRef="datafile_id_1"></Relation></Relations></Relation></Relations>', text)
+    (tmp_path / "a.epx").write_text(text, encoding="utf-8")
+    return epifiles.open(tmp_path / "a.epx")
+
+
+@pytest.mark.parametrize("keys", [("house",), ("house", "person")])
+def test_epidata_forms_stay_related_in_every_format(tmp_path, keys):
+    p = _linked(tmp_path, keys)
+    want = [[("x", "Ann"), ("y", "Bob"), ("z", "Ann")]] if len(keys) == 1 else [[("x", "Bob"), ("y", "Ann"), ("z", "Ann")]]
+    assert _families(p) == want and p["Visits"].parent_column == ("house" if len(keys) == 1 else "_parent")
+    assert all("Nothing says" not in n for f in p.forms for n in f.notes)
+    for name in ("b.db", "b.json", "b.xlsx", "b.epx", "b.csdb"):
+        p.save(tmp_path / name)
+        assert _families(epifiles.open(tmp_path / name)) == want, name
+    q = epifiles.open(tmp_path / "b.epx")
+    q.save(tmp_path / "c.epx")
+    assert [[f.name for f in t.fields] for t in epifiles.open(tmp_path / "c.epx").forms] == [[f.name for f in t.fields] for t in q.forms]
+    p.save(tmp_path / "r.csv", "redcap")
+    p.save(tmp_path / "o.zip", "odk")
+    assert _families(epifiles.open(tmp_path / "o.zip", dictionary=tmp_path / "o.form.xlsx")) == want
+
+
+def test_epidata_says_when_nothing_links_two_forms(tmp_path):
+    p = _linked(tmp_path, ("nothing",))
+    p["Visits"].records()
+    assert p["Visits"].parent_column is None and any("Nothing says which record of People" in n for n in p["Visits"].problems)

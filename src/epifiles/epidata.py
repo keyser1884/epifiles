@@ -26,13 +26,41 @@ class EpxForm(Form):
     def __init__(self, name, fields, records, version, decimal):
         super().__init__(name, fields)
         self._records, self._version, self._decimal = records, version, decimal
+        self._keys: list[str] = []  # the questions that tell its records apart
+        self._up: EpxForm | None = None
+
+    def link(self, up: EpxForm):
+        """Records belong to the one in the other form that has the same answers to its key questions."""
+        mine = {f.name: f.type for f in self.fields if f.has_answer}
+        if not up._keys or any(mine.get(k) != up[k].type for k in up._keys):
+            self.notes.append(f"Nothing says which record of {up.name} each of these belongs to.")
+            return
+        if len(up._keys) == 1:
+            given = [v for v in (dict(_split(text, up._version)).get(up._keys[0]) for status, text in up._records if status != "deleted")]
+            if all(given) and len(set(given)) == len(given):
+                up.id_column = self.parent_column = up._keys[0]
+                return
+        self._up, self.parent_column, self.key_columns = up, "_parent", ["_record", "_parent", "_status"]
 
     def _read(self, deleted):
+        out = self._answers(deleted)
+        if self._up is not None:
+            keys, problems, above = self._up._keys, self._up.problems, {}
+            for r in self._up._answers(True):
+                if None not in (key := tuple(r[k] for k in keys)) and (key not in above or above[key][1] == "deleted"):
+                    above[key] = r["_record"], r["_status"]
+            self._up.problems = problems
+            for r in out:
+                r["_parent"] = above.get(tuple(r[k] for k in keys), (None, ""))[0]
+        return out
+
+    def _answers(self, deleted):
+        self.problems = list(self.notes)
         out, by_name, odd, unknown = [], {f.name: f for f in self.fields if f.has_answer}, {}, set()
         for n, (status, text) in enumerate(self._records, 1):
             if status == "deleted" and not deleted:
                 continue
-            record = {"_record": n, "_status": status, **dict.fromkeys(by_name)}
+            record = {"_record": n, **({"_parent": None} if self._up is not None else {}), "_status": status, **dict.fromkeys(by_name)}
             for name, value in _split(text, self._version):
                 if name not in by_name:
                     unknown.add(name)
@@ -158,7 +186,12 @@ def _project(root, path) -> Project:
         records = [(_STATUS.get(r.get("status"), "normal"), r.text or "") for r in d.iterfind("Records/Record")]
         form = EpxForm(titles[d.get("id")], fields, records, version, decimal)
         form.parent = titles.get(parents.get(d.get("id")))
+        form._keys = [k.get("fieldRef") for k in d.iterfind("KeyFields/Key") if any(f.name == k.get("fieldRef") and f.has_answer for f in fields)]
         forms.append(form)
+    for form in forms:
+        up = next((f for f in forms if f.name == form.parent), None)
+        if up is not None and up is not form:
+            form.link(up)
     project = Project(path, forms)
     project.format = "EpiData"
     project.title = _text(root, "StudyInfo/Title")

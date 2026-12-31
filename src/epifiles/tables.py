@@ -128,9 +128,14 @@ def _own(project, sheets) -> Project:
                 choices = [Choice(c["value"], str(c["label"] or ""), bool(c["missing"])) for c in lists if c["form"] == d["form"] and c["name"] == q["name"]]
                 fields.append(Field(q["name"], q["question"] or "", q["type"], q["page"] or 1, bool(q["required"]), lower=q["lower"], upper=q["upper"], details={"choices": choices} if choices else {}))
             kinds, keys = {f.name: f.type for f in fields}, json.loads(d["keys"] or "[]")
-            rows = []
-            for r in table(d["sheet"]):
-                rows.append({k: v.date() if kinds.get(k) == "date" and isinstance(v, datetime) else v for k, v in r.items() if k is not None})
+            dates = {k for k, kind in kinds.items() if kind == "date"}
+            rows = table(d["sheet"])
+            sheets[d["sheet"]] = None  # it isn't needed any more, and can be large
+            for r in rows:
+                r.pop(None, None)
+                for k in dates & r.keys():
+                    if isinstance(r[k], datetime):
+                        r[k] = r[k].date()
             form = Form(d["form"], fields, None, "", d["parent"], rows, keys, d["id"], d["parent_id"])
             form.title = d["title"] or ""
             project.forms.append(form)
@@ -209,7 +214,7 @@ def write_xlsx(project, path, deleted=False):
             notes.append(f"{t.name} has dates before 1900, which Excel doesn't have, so they were written as text.")
         sheets.append((name, body))
         keys = [k for k in t.key_columns if any(c.name == k for c in cols)]
-        forms.append([t.name, name, t.title, t.parent, *(k if k in keys else None for k in (t.id_column, t.parent_column)), json.dumps(keys, ensure_ascii=False)])
+        forms.append([t.name, name, t.title, t.parent, *(k if any(c.name == k for c in cols) else None for k in (t.id_column, t.parent_column)), json.dumps(keys, ensure_ascii=False)])
         about += [[t.name, f.name, f.prompt, f.type, f.page, f.required, f.lower, f.upper] for f in t.fields if not f.has_answer or any(c.name == f.name for c in cols)]
         lists += [[t.name, f.name, _for_excel(c.value), c.label, c.missing] for f in t.fields if f.has_answer for c in t.choices(f.name)]
     notes = [n for n in notes if "more than one type" not in n]

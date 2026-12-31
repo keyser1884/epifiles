@@ -8,7 +8,7 @@ import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .model import FileError, check_size, read_xml
+from .model import FileError, check_size, read_xml, xml_parts
 
 _BLANK = 2_000_000  # cells a workbook can have however few are filled in
 _DATES = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in formats that show a date or time
@@ -59,7 +59,7 @@ class _Workbook:
                 if target.lower() in used:
                     raise ValueError
                 used.add(target.lower())
-                out[s.get("name")] = self._rows(self.xml(names[target.lower()], "worksheet"))
+                out[s.get("name")] = self._rows(xml_parts(self.path, self.z.read(names[target.lower()]), "worksheet", "sheetData", "row", "an Excel workbook (.xlsx)"))
         return out
 
     def _date_styles(self, root):
@@ -67,9 +67,9 @@ class _Workbook:
         shows_date = lambda n: bool(re.search("[dmyhs]", re.sub(r'"[^"]*"|\\.|\[(?!h+\]|m+\]|s+\])[^\]]*\]|general', "", own[n].lower()))) if n in own else n in _DATES  # noqa: E731
         return {i for i, x in enumerate(root.iterfind("cellXfs/xf")) if shows_date(int(x.get("numFmtId") or 0))}
 
-    def _rows(self, root):
-        rows = []
-        for r in root.iterfind("sheetData/row"):
+    def _rows(self, found):
+        rows, same = [], {}
+        for r in found:
             number = int(r.get("r") or len(rows) + 1)
             if number > 1_048_576:
                 raise ValueError
@@ -83,7 +83,7 @@ class _Workbook:
                     self.filled += 1
                     self.count(at + 1 - len(row))
                     row.extend([None] * (at + 1 - len(row)))
-                    row[at] = value
+                    row[at] = same.setdefault(value, value) if type(value) is str and len(value) < 50 else value  # the same few answers come up again and again
         while rows and not rows[-1]:
             rows.pop()
         self.count(max(map(len, rows), default=0) * len(rows))  # as they'll all be made the same length

@@ -254,11 +254,14 @@ class Project:
         """Every form with its records read, and every grid as a form of its own."""
         out, names = [], {f.name for f in self.forms}
         for form in self.forms:
-            rows = form.records(deleted)
+            rows, keys = form.records(deleted), list(form.key_columns)
+            if form.id_column not in keys and form.id_column in form._columns() and "_record" in keys:  # a question tells the records apart, so their numbers aren't needed
+                keys.remove("_record")
+                rows = [{k: v for k, v in r.items() if k != "_record"} for r in rows]
             fields = [copy(f) for f in form.fields]
             for f in fields:
                 f.details = {**f.details, "choices": form.choices(f.name)} if f.has_answer else f.details
-            made = Form(form.name, fields, list(form.pages), form.check_code, form.parent, rows, list(form.key_columns), form.id_column, form.parent_column)
+            made = Form(form.name, fields, list(form.pages), form.check_code, form.parent, rows, keys, form.id_column, form.parent_column)
             made.title, made.notes = form.title or "", list(form.problems)
             out.append(made)
             for f in fields:
@@ -363,6 +366,28 @@ def _refuse_entities(path: Path, data: bytes):
     except (_Started, expat.ExpatError, LookupError, ValueError) as e:
         if isinstance(e, FileError):
             raise
+
+
+def xml_parts(path: Path, data: bytes, top: str, within: str, each: str, what: str):
+    """The elements called each, one at a time, so that a large file doesn't have to be held as elements all at once. They're in one
+    called within, which is in the first element, called top."""
+    _refuse_entities(path, data)
+    above = []
+    try:
+        for event, e in ET.iterparse(io.BytesIO(data), ("start", "end")):
+            if event == "start":
+                e.tag = e.tag.rpartition("}")[2]
+                if not above and e.tag != top:
+                    raise FileError(f"{path.name} isn't {what}.")
+                above.append(e)
+                continue
+            above.pop()
+            if len(above) == 2 and e.tag == each and above[1].tag == within:
+                yield e
+            if len(above) in (1, 2):
+                above[-1].clear()
+    except (ET.ParseError, LookupError) as e:
+        raise FileError(f"{path.name} isn't {what}, or it's damaged.") from e
 
 
 def read_xml(path: Path, data: bytes, top: str | None, what: str):
