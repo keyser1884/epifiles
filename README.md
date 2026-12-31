@@ -51,6 +51,7 @@ form.to_frame(labels=True)          # a pandas table, with codes replaced by wha
 form.to_csv("food.csv")             # the answers, without the wording of the questions
 
 form.fields                         # name, question, type, limits, position and so on
+form.page_size, form.backgrounds    # how an Epi Info 7 form's pages look
 form.choices("Sex")                 # the answers allowed and what they mean
 form.check_code
 ```
