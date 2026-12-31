@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import cspro, datapackage, dbase, epidata, epiinfo3, epiinfo7, native, odk, rdata, rec, redcap, stats, tables
+from . import cspro, datapackage, dbase, dhis2, epidata, epiinfo3, epiinfo7, godata, native, nested, odk, rdata, rec, redcap, stats, tables
 from .access import AccessFile
 from .model import Choice, Field, FileError, Form, PasswordError, Project
 
@@ -17,7 +17,9 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
     encoding is for old files whose accents come out wrong. years_from is for old files whose dates have two-digit
     years: 1930 means they run from 1930 to 2029. dictionary is a second file that says what the first one means:
     REDCap's data dictionary for a CSV file from REDCap, the form (.xlsx or .xml) for records from ODK or
-    KoboToolbox, or the dictionary (.dcf) for a text file from CSPro, if it isn't next to it under the same name.
+    KoboToolbox, the dictionary (.dcf) for a text file from CSPro, if it
+    isn't next to it under the same name, or the metadata (.json) for data from DHIS2. For Go.Data it's the outbreak, its
+    reference data or a language, or a list of those files.
     """
     path = Path(path)
     if not path.is_file():
@@ -27,14 +29,18 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
         return cspro.read(path, dictionary, encoding)
     if cspro.is_database(path):
         return cspro.read_database(path)
+    if kind == ".json":
+        return _json(path, dictionary)
+    if kind == ".csv" and dhis2.csv_kind(_first_line(path)):
+        return dhis2.read_csv(path, dictionary, encoding)
+    if kind == ".xml" and b"dataValueSet" in path.read_bytes()[:4096]:
+        return dhis2.read_values_xml(path, dictionary)
     if dictionary is not None and kind in (".csv", ".zip", ".xlsx", ".xml"):
         if kind == ".csv" and Path(dictionary).suffix.lower() == ".csv":
             return redcap.read_csv(path, dictionary, encoding)
         return odk.read(path, dictionary, encoding)
     if kind == ".zip":
         raise FileError(f"{path.name} doesn't say what its columns mean. Give the form as well if it came from ODK or KoboToolbox.")
-    if kind == ".json":
-        return native.read(path)
     if kind == ".csv":
         return tables.read_csv(path, encoding)
     if kind == ".xlsx":
@@ -58,4 +64,29 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
         return epiinfo3.Project(path, db) if epiinfo3.is_project(db) else epiinfo7.Project(path, db=db)
     if kind in (".prj", ".accdb", ".db", ".sqlite"):
         return epiinfo7.Project(path, password)
-    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .json, .csv, .xlsx, .dbf, .dta, .sav, .por, .sas7bdat, .xpt, .rds, .rdata, .prj, .mdb, .accdb, .db, .edp7, .rec, .epx, .epz, .csdb, .dat and .dcf files, REDCap's .xml, REDCap's .csv with its data dictionary, and .zip, .xlsx, .csv and .xml files from ODK or KoboToolbox with their form.")
+    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .json, .csv, .xlsx, .dbf, .dta, .sav, .por, .sas7bdat, .xpt, .rds, .rdata, .prj, .mdb, .accdb, .db, .edp7, .rec, .epx, .epz, .csdb, .dat and .dcf files, DHIS2's .json, .csv and .xml, Go.Data's .json, REDCap's .xml, REDCap's .csv with its data dictionary, and .zip, .xlsx, .csv and .xml files from ODK or KoboToolbox with their form.")
+
+
+def _json(path: Path, dictionary) -> Project:
+    data = nested.load(path)
+    if isinstance(data, dict) and "epifiles" in data:
+        return native.from_dict(data, path)
+    if dhis2.is_dhis2(data):
+        return dhis2.read(path, data, dictionary)
+    if dhis2.is_metadata(data):
+        return dhis2.read(path, {"events": []}, path)  # the questions, without any answers
+    if godata.is_outbreak(data):
+        return godata.read(path, [], path)
+    if godata.is_godata(data) or data == [] and dictionary is not None:
+        return godata.read(path, data, dictionary)
+    if dictionary is not None:
+        raise FileError(f"{path.name} isn't from DHIS2 or Go.Data, so the dictionary can't be used with it.")
+    project = Project(path)
+    project.format, project.forms = "JSON", nested.read_other(path, data)
+    return project
+
+
+def _first_line(path: Path) -> list[str]:
+    with path.open("rb") as f:
+        line = f.readline(65536)
+    return [h.strip(' "') for h in line.decode("utf-8-sig", "replace").strip().replace(";", ",").split(",")]

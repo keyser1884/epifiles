@@ -13,12 +13,13 @@ def main(argv=None) -> int:
     p.add_argument("project", help="the file to read")
     p.add_argument("folder", nargs="?", help="where to write a CSV file for each form")
     p.add_argument("--save", metavar="FILE", help="write the project to this file, in the format its ending says: " + ", ".join(e for _, endings in FORMATS.values() for e in endings))
+    p.add_argument("--format", choices=list(FORMATS), help="the format to save in, if the file's ending doesn't say. Go.Data's and DHIS2's files end in .json, so they need it")
     p.add_argument("--form", help="which form to save, for formats that only hold one")
     p.add_argument("--deleted", action="store_true", help="include records marked as deleted")
     p.add_argument("--labels", action="store_true", help="write what coded answers mean instead of the codes")
     p.add_argument("--encoding", help="for old files whose accents come out wrong, such as cp850 for DOS")
     p.add_argument("--years-from", type=int, metavar="YEAR", help="what two-digit years mean in old files: 1930 means they run from 1930 to 2029")
-    p.add_argument("--dictionary", metavar="FILE", help="the project's data dictionary, for a CSV file from REDCap, or the form (.xlsx or .xml), for records from ODK or KoboToolbox")
+    p.add_argument("--dictionary", metavar="FILE", help="the project's data dictionary, for a CSV file from REDCap, or the form (.xlsx or .xml), for records from ODK or KoboToolbox, the dictionary (.dcf) for CSPro, the metadata (.json) for DHIS2, or the outbreak (.json) for Go.Data")
     p.add_argument("--version", action="version", version=__version__)
     a = p.parse_args(argv)
     try:
@@ -35,7 +36,7 @@ def main(argv=None) -> int:
                 print(f"Wrote {name}.csv, {n} rows")
         if a.save:
             more = {"form": a.form} if a.form else {}
-            for note in project.save(a.save, deleted=a.deleted, **more):
+            for note in project.save(a.save, a.format, deleted=a.deleted, **more):
                 print(f"  Note: {note}")
             print(f"Saved {a.save}")
     except (OSError, ValueError) as e:

@@ -20,6 +20,8 @@ FORMATS = {
     "r": ("rdata", (".rds",)),
     "dbase": ("dbase", (".dbf",)),
     "cspro": ("cspro", (".csdb", ".dat", ".dcf")),
+    "godata": ("godata", ()),  # its files end in .json, so it has to be asked for
+    "dhis2": ("dhis2", ()),
 }
 
 
