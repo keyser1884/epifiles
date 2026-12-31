@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import epidata, epiinfo7, rec
+from . import epidata, epiinfo3, epiinfo7, rec
 from .access import AccessFile
 from .model import Choice, Field, FileError, Form, PasswordError, Project
 
@@ -25,6 +25,9 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
         return rec.read(path, encoding, years_from)
     if kind in (".epx", ".epz"):
         return epidata.read(path)
-    if kind in (".prj", ".mdb", ".accdb", ".db", ".sqlite"):
+    if kind == ".mdb":
+        db = epiinfo7.open_database(path, password)
+        return epiinfo3.Project(path, db) if epiinfo3.is_project(db) else epiinfo7.Project(path, db=db)
+    if kind in (".prj", ".accdb", ".db", ".sqlite"):
         return epiinfo7.Project(path, password)
     raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .prj, .mdb, .accdb, .db, .rec, .epx and .epz files.")

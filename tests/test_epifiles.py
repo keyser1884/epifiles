@@ -117,7 +117,7 @@ def test_unusable_files(tmp_path):
     for name in ("a.mdb", "b.prj", "c.prj", "d.mdb", "Alone.prj"):
         with pytest.raises(epifiles.FileError):
             epifiles.open(tmp_path / name).forms[0].records()
-    with pytest.raises(epifiles.FileError, match="isn't an Epi Info 7 project"):
+    with pytest.raises(epifiles.FileError, match="isn't an Epi Info project"):
         epifiles.open(DATA / "awkward.mdb")
 
 

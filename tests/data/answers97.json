@@ -1,0 +1,42 @@
+{
+ "Cases": [
+  4,
+  "978b079151012f38e365"
+ ],
+ "CasesMore": [
+  4,
+  "aa2cd383536a3ce275dc"
+ ],
+ "codeSex": [
+  2,
+  "39beda66e553e9aebc0c"
+ ],
+ "codeTown": [
+  2,
+  "9b6f750e02b0b8db1c05"
+ ],
+ "Contacts": [
+  1,
+  "fcf41a8102d8ee92f2e7"
+ ],
+ "Edges": [
+  95,
+  "dfb9e4fd712e3ce0b914"
+ ],
+ "Lengths": [
+  382,
+  "fe91087ea16bf17e9c05"
+ ],
+ "Programs": [
+  1,
+  "1c4d2fc660245e739c15"
+ ],
+ "viewCases": [
+  29,
+  "2a83f39974053e6778c8"
+ ],
+ "viewContacts": [
+  2,
+  "44d5dce7efa293f80f1d"
+ ]
+}

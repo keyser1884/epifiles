@@ -1,25 +1,34 @@
-"""Reads Access databases (Access 2000 and later, .mdb and .accdb) without Access or its driver. It never writes.
+"""Reads Access databases (Access 97 and later, .mdb and .accdb) without Access or its driver. It never writes.
 
-The layout follows the notes published by the mdbtools project. A file is made of 4096-byte pages. Each table has a
-definition page that lists its columns and points to a map of the pages holding its rows.
+The layout follows the notes published by the mdbtools project. A file is made of pages, 4096 bytes each, or 2048 in
+Access 97. Each table has a definition page that lists its columns and points to a map of the pages holding its rows.
 """
 from __future__ import annotations
 
+import codecs
 import struct
 import uuid
+from collections import namedtuple
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 from .model import FileError, PasswordError
 
-PAGE = 4096
+# Where things are on a page. The second group is in a table's definition, and the third in what it says about a column.
+_Layout = namedtuple("_Layout", "page rows  columns indexes owned start index_size  column_size number variable_at flags fixed_at length")
+_ACCESS_97 = _Layout(2048, 8, 25, 31, 35, 43, 8, 18, 1, 3, 13, 14, 16)
+_ACCESS_2000 = _Layout(4096, 12, 45, 51, 55, 63, 12, 25, 5, 7, 15, 21, 23)
 BOOL, BYTE, INT, LONG, MONEY, FLOAT, DOUBLE, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC, BIGINT = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 19
 _SIMPLE = {BYTE: struct.Struct("<B"), INT: struct.Struct("<h"), LONG: struct.Struct("<i"), FLOAT: struct.Struct("<f"), DOUBLE: struct.Struct("<d"), BIGINT: struct.Struct("<q")}
 _READABLE = {*_SIMPLE, BOOL, MONEY, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC}
 _DAY_0 = datetime(1899, 12, 30)
 _u16 = struct.Struct("<H").unpack_from
 _u32 = struct.Struct("<I").unpack_from
+
+
+# Windows keeps a byte that its code page has no character for, rather than calling it an error
+codecs.register_error("epifiles.keep", lambda e: (e.object[e.start : e.end].decode("latin-1"), e.end))
 
 
 def _rc4(key: bytes, data: bytes) -> bytes:
@@ -84,8 +93,8 @@ class AccessFile:
         self._data = self.path.read_bytes()
         if self._data[4:19] not in (b"Standard Jet DB", b"Standard ACE DB"):
             raise FileError(f"{self.path.name} isn't an Access database.")
-        if self._data[0x14] == 0:
-            raise FileError(f"{self.path.name} is in Access 97 format or older, which isn't supported. Access 2010 or earlier can convert it.")
+        self._old = self._data[0x14] == 0
+        self._at = _ACCESS_97 if self._old else _ACCESS_2000
         self._key = 0
         self._unlock(password)
         self._pages: dict[int, bytes] = {}
@@ -105,9 +114,17 @@ class AccessFile:
         if self._data[0x14] > 1 and any(self._data[0x299:0x29B]):  # the length of the encryption details
             raise FileError(f"{self.path.name} is encrypted by Access 2007 or later, which isn't supported.")
         self._key = _u32(at(0x3E, 4))[0]
-        # The password is hidden with the date the file was made
-        mask = struct.pack("<I", int(struct.unpack("<d", at(0x72, 8))[0]) & 0xFFFFFFFF)
-        stored = bytes(b ^ mask[i % 4] for i, b in enumerate(at(0x42, 40))).decode("utf-16-le", "replace").split("\0")[0]
+        if self._old:
+            self._encoding = f"cp{_u16(at(0x3C, 2))[0]}"
+            try:
+                codecs.lookup(self._encoding)
+            except LookupError:
+                self._encoding = "cp1252"
+            stored = at(0x42, 20).split(b"\0")[0].decode(self._encoding, "replace")
+        else:
+            # The password is hidden with the date the file was made
+            mask = struct.pack("<I", int(struct.unpack("<d", at(0x72, 8))[0]) & 0xFFFFFFFF)
+            stored = bytes(b ^ mask[i % 4] for i, b in enumerate(at(0x42, 40))).decode("utf-16-le", "replace").split("\0")[0]
         if stored and stored != password:
             raise PasswordError(f"{self.path.name} has a password." if password is None else f"That isn't the password for {self.path.name}.")
 
@@ -136,20 +153,22 @@ class AccessFile:
             raise KeyError(f"{self.path.name} has no table called {table}.") from None
 
     def _page(self, n: int) -> bytes:
+        size = self._at.page
         if not self._key:
-            page = self._data[n * PAGE : (n + 1) * PAGE]
+            page = self._data[n * size : (n + 1) * size]
         elif n in self._pages:
             page = self._pages[n]
         else:
-            page = self._pages[n] = _rc4(struct.pack("<I", self._key ^ n), self._data[n * PAGE : (n + 1) * PAGE])
-        if len(page) < PAGE:
+            page = self._pages[n] = _rc4(struct.pack("<I", self._key ^ n), self._data[n * size : (n + 1) * size])
+        if len(page) < size:
             raise FileError(f"{self.path.name} is damaged or incomplete: page {n} is missing.")
         return page
 
     def _row(self, page: bytes, n: int) -> tuple[bytes, int]:
         """The bytes of one row, and its flags: 0x8000 is deleted, 0x4000 means it was moved."""
-        start = _u16(page, 14 + 2 * n)[0]
-        end = _u16(page, 12 + 2 * n)[0] & 0x1FFF if n else PAGE
+        at = self._at.rows + 2 * n
+        start = _u16(page, at + 2)[0]
+        end = _u16(page, at)[0] & 0x1FFF if n else self._at.page
         return page[start & 0x1FFF : end], start & 0xC000
 
     def _follow(self, pointer: int) -> bytes:
@@ -169,19 +188,20 @@ class AccessFile:
             more = self._page(following)
             d += more[8:]
             following = _u32(more, 4)[0]
-        count, indexes, owned = _u16(d, 45)[0], _u32(d, 51)[0], _u32(d, 55)[0]
-        at, columns = 63 + 12 * indexes, []
+        L = self._at
+        count, indexes, owned = _u16(d, L.columns)[0], _u32(d, L.indexes)[0], _u32(d, L.owned)[0]
+        at, columns = L.start + L.index_size * indexes, []
         for i in range(count):
-            c, b = Column(), at + 25 * i
-            c.type, c.number, c.variable_at = d[b], _u16(d, b + 5)[0], _u16(d, b + 7)[0]
-            c.scale, c.variable, c.fixed_at, c.length = d[b + 12], not d[b + 15] & 1, _u16(d, b + 21)[0], _u16(d, b + 23)[0]
-            c.calculated = bool(d[b + 16] & 0xC0)
+            c, b = Column(), at + L.column_size * i
+            c.type, c.number, c.variable_at = d[b], _u16(d, b + L.number)[0], _u16(d, b + L.variable_at)[0]
+            c.scale, c.variable, c.fixed_at, c.length = d[b + 12], not d[b + L.flags] & 1, _u16(d, b + L.fixed_at)[0], _u16(d, b + L.length)[0]
+            c.calculated = not self._old and bool(d[b + 16] & 0xC0)
             columns.append(c)
-        at += 25 * count
+        at += L.column_size * count
         for c in columns:
-            size = _u16(d, at)[0]
-            c.name = d[at + 2 : at + 2 + size].decode("utf-16-le")
-            at += 2 + size
+            size, at = (d[at], at + 1) if self._old else (_u16(d, at)[0], at + 2)
+            c.name = d[at : at + size].decode(self._encoding if self._old else "utf-16-le")
+            at += size
         self._definitions[page] = columns, owned
         return columns, owned
 
@@ -194,7 +214,7 @@ class AccessFile:
             for i in range((len(usage) - 1) // 4):
                 p = _u32(usage, 1 + 4 * i)[0]
                 if p:
-                    maps.append((i * (PAGE - 4) * 8, self._page(p)[4:]))
+                    maps.append((i * (self._at.page - 4) * 8, self._page(p)[4:]))
         for first, bits in maps:
             for i, byte in enumerate(bits):
                 if byte:
@@ -217,7 +237,7 @@ class AccessFile:
             page = self._page(n)
             if page[0] != 1 or _u32(page, 4)[0] != table:
                 continue
-            for i in range(_u16(page, 12)[0]):
+            for i in range(_u16(page, self._at.rows)[0]):
                 row, flags = self._row(page, i)
                 if flags & 0x8000:
                     continue
@@ -227,10 +247,12 @@ class AccessFile:
         return out
 
     def _record(self, row: bytes, columns: list[Column]) -> dict:
-        count = _u16(row)[0]
+        count, first = (row[0], 1) if self._old else (_u16(row)[0], 2)
         nulls = len(row) - (count + 7) // 8
         # Rows with no variable-length columns leave this part out
-        variable = _u16(row, nulls - 2)[0] if any(c.variable for c in columns) else 0
+        variable, ends = 0, ()
+        if any(c.variable for c in columns):
+            variable, ends = self._variable(row, nulls)
         out = {}
         for c in columns:
             if not _readable(c):
@@ -244,22 +266,40 @@ class AccessFile:
                 if c.variable_at >= variable:
                     out[c.name] = None
                     continue
-                start = _u16(row, nulls - 4 - 2 * c.variable_at)[0]
-                end = _u16(row, nulls - 6 - 2 * c.variable_at)[0]
-                out[c.name] = self._value(c, row[start:end])
+                out[c.name] = self._value(c, row[ends[c.variable_at] : ends[c.variable_at + 1]])
             else:
-                out[c.name] = self._value(c, row[2 + c.fixed_at : 2 + c.fixed_at + c.length])
+                out[c.name] = self._value(c, row[first + c.fixed_at : first + c.fixed_at + c.length])
         return out
+
+    def _variable(self, row: bytes, nulls: int) -> tuple[int, list[int]]:
+        """How many variable-length values a row has, and where each one starts, with the end of the last."""
+        if not self._old:
+            count = _u16(row, nulls - 2)[0]
+            return count, [_u16(row, nulls - 4 - 2 * i)[0] for i in range(count + 1)]
+        # Access 97 keeps these in one byte each. In a row over 256 bytes, a list of jumps says which are 256 further on
+        count, jumps = row[nulls - 1], (len(row) - 1) // 256
+        at = nulls - 2 - jumps
+        if (at - count) // 256 < jumps:
+            jumps -= 1  # the last one is there but not used
+        starts, used = [], 0
+        for i in range(count + 1):
+            while used < jumps and row[nulls - 2 - used] == i:
+                used += 1
+            starts.append(row[at - i] + 256 * used)
+        return count, starts
+
+    def _decode(self, raw: bytes) -> str:
+        return raw.decode(self._encoding, "epifiles.keep") if self._old else _text(raw)
 
     def _value(self, c: Column, raw: bytes):
         if c.type == TEXT:
-            return _text(raw)
+            return self._decode(raw)
         if c.type in _SIMPLE:
             return _SIMPLE[c.type].unpack_from(raw)[0]
         if c.type == DATE:
             return _date(struct.unpack_from("<d", raw)[0])
         if c.type == MEMO:
-            return _text(self._long(raw))
+            return self._decode(self._long(raw))
         if c.type == OLE:
             return self._long(raw)
         if c.type == GUID:

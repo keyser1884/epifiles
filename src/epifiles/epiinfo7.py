@@ -106,7 +106,7 @@ class Form(BaseForm):
             for key, record in out.items():
                 row = answers.get(key, {})
                 for f in fields:
-                    record[f.name] = _answer(f.type, row.get(f.name.lower()))
+                    record[f.name] = answer(f.type, row.get(f.name.lower()))
         return list(out.values())
 
     def grid(self, name: str) -> list[dict]:
@@ -122,7 +122,7 @@ class Form(BaseForm):
         for row in self._project._db.rows(table):
             row = {k.lower(): v for k, v in row.items()}
             if row.get("recstatus") != 0:
-                out.append({"FKEY": _key(row.get("fkey")), **{n: _answer(t, row.get(n.lower())) for n, t in columns}})
+                out.append({"FKEY": _key(row.get("fkey")), **{n: answer(t, row.get(n.lower())) for n, t in columns}})
         return out
 
     def _grid_columns(self, name: str) -> list[str]:
@@ -142,16 +142,14 @@ class Project(BaseProject):
 
     format = "Epi Info 7"
 
-    def __init__(self, path, password: str | None = None):
+    def __init__(self, path, password: str | None = None, db=None):
         super().__init__(path)
         database = _database_for(self.path) if self.path.suffix.lower() == ".prj" else self.path
-        with open(database, "rb") as f:
-            start = f.read(16)
-        self._db = _SQLiteFile(database) if start == b"SQLite format 3\0" else AccessFile(database, password)
+        self._db = db or open_database(database, password)
         self.database = database
         for needed in ("metaViews", "metaPages", "metaFields"):
             if needed not in self._db:
-                raise FileError(f"{database.name} is a database, but it isn't an Epi Info 7 project.")
+                raise FileError(f"{database.name} is a database, but it isn't an Epi Info project.")
         try:
             self._load()
         except (KeyError, TypeError, AttributeError):
@@ -188,6 +186,12 @@ class Project(BaseProject):
         return sorted(rows, key=lambda c: c.get("Position") or 0)
 
 
+def open_database(path, password: str | None = None):
+    with open(path, "rb") as f:
+        start = f.read(16)
+    return _SQLiteFile(path) if start == b"SQLite format 3\0" else AccessFile(path, password)
+
+
 def _key(v) -> str | None:
     return None if v in (None, "") else str(v).strip("{}").lower()
 
@@ -221,7 +225,7 @@ def _field(f, page_number, form_names) -> Field:
                  choices_column=text("TextColumnName"), members=[x for x in listed.split(",") if x], related_form=form_names.get(f.get("RelatedViewId")), position=box if None not in box else None, details=f)
 
 
-def _answer(kind: str, v):
+def answer(kind: str, v):
     """The stored value as the plainest Python type for the kind of field. A date it can't make sense of is left as it is."""
     if v is None or v == "":
         return None

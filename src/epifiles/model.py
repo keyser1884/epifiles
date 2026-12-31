@@ -57,6 +57,7 @@ class Form:
     """A form, and the records collected with it."""
 
     key_columns = ["_record", "_status"]  # _status is normal, verified or deleted
+    reads_grids = True
 
     def __init__(self, name: str, fields: list[Field], pages: list[str] | None = None, check_code: str = "", parent: str | None = None):
         self.name, self.fields, self.check_code, self.parent = name, fields, check_code, parent
@@ -153,7 +154,7 @@ class Project:
                 continue
             out[form.name] = form.to_csv(folder / f"{safe_name(form.name)}.csv", deleted, labels)
             for f in form.fields:
-                if f.type == "grid":
+                if f.type == "grid" and form.reads_grids:
                     rows, name = form.grid(f.name), f"{form.name}_{f.name}"
                     out[name] = write_csv(folder / f"{safe_name(name)}.csv", ["FKEY", *form._grid_columns(f.name)], rows)
         return out
