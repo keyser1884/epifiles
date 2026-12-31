@@ -1,0 +1,420 @@
+{
+ "awkward.accdb": {
+  "Empty_": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "Mixed": [
+   136,
+   "77ad8256620e7b3ff65b"
+  ],
+  "OnlyNumbers": [
+   60,
+   "910e686109c2dbd3f335"
+  ]
+ },
+ "awkward.mdb": {
+  "Empty_": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "Mixed": [
+   136,
+   "77ad8256620e7b3ff65b"
+  ],
+  "OnlyNumbers": [
+   60,
+   "910e686109c2dbd3f335"
+  ]
+ },
+ "EColi.mdb": {
+  "codeassignedarea": [
+   14,
+   "692e37605b905db04f27"
+  ],
+  "codecamprole": [
+   4,
+   "603ca636b980f384e902"
+  ],
+  "codeloosestoolsperday": [
+   4,
+   "6f1550259bf9687d313a"
+  ],
+  "codephvs_administrativesex_hl7_2x": [
+   3,
+   "acc7c10e698ed0473a76"
+  ],
+  "codephvs_ethnicitygroup_cdc": [
+   2,
+   "79a72177907ca1266e7b"
+  ],
+  "codevaccinated": [
+   3,
+   "6e7255830022850f3c53"
+  ],
+  "FoodHistory": [
+   359,
+   "93efd65c1cd01d850a3f"
+  ],
+  "FoodHistory1": [
+   359,
+   "c2bf68e6d834e44f65a7"
+  ],
+  "FoodHistory2": [
+   359,
+   "d06756cc9b843b00003e"
+  ],
+  "metaBackgrounds": [
+   2,
+   "46764bc367b8e4f6bdaf"
+  ],
+  "metaDataTypes": [
+   11,
+   "8acda15e164f35cd2c7e"
+  ],
+  "metaDbInfo": [
+   1,
+   "4ccdd7a03bc9e9dcfcfa"
+  ],
+  "metaFields": [
+   182,
+   "d29f3c0d7cbfe5c8cd5a"
+  ],
+  "metaFieldTypes": [
+   28,
+   "122f6864ac784ac20e7c"
+  ],
+  "metaGridColumns": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaImages": [
+   3,
+   "d047b9d84d3444c74450"
+  ],
+  "metaLayerRenderTypes": [
+   4,
+   "d2d3c0de7e9d786c7d2e"
+  ],
+  "metaLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLinks": [
+   5,
+   "a1f04b58d4a1373f1e2a"
+  ],
+  "metaMapLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapPoints": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMaps": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaPages": [
+   4,
+   "d0e3c85aafb2ba41e4eb"
+  ],
+  "metaPatterns": [
+   18,
+   "93ec7a18ded7e954eb53"
+  ],
+  "metaPrograms": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaViews": [
+   2,
+   "c145d62ed84814ef13a0"
+  ]
+ },
+ "grids.mdb": {
+  "codesex": [
+   2,
+   "58648aa3c0852d165352"
+  ],
+  "codesurveygroup": [
+   5,
+   "c650a8f186d982bfc859"
+  ],
+  "metaBackgrounds": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaDataTypes": [
+   11,
+   "8acda15e164f35cd2c7e"
+  ],
+  "metaDbInfo": [
+   1,
+   "98e52f3851d4f8b5259e"
+  ],
+  "metaFields": [
+   63,
+   "6576475f7568eafbc000"
+  ],
+  "metaFieldTypes": [
+   28,
+   "122f6864ac784ac20e7c"
+  ],
+  "metaGridColumns": [
+   5,
+   "76efc181c5f482a25842"
+  ],
+  "metaImages": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLayerRenderTypes": [
+   4,
+   "d2d3c0de7e9d786c7d2e"
+  ],
+  "metaLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLinks": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapPoints": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMaps": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaPages": [
+   2,
+   "388489bcab5a48fbac31"
+  ],
+  "metaPatterns": [
+   18,
+   "93ec7a18ded7e954eb53"
+  ],
+  "metaPrograms": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaViews": [
+   2,
+   "c5aadb6e7a3978c4c6e6"
+  ],
+  "Nutrition": [
+   3,
+   "8083cfead697d5a74fde"
+  ],
+  "Nutrition1": [
+   3,
+   "91d365e41402d453c539"
+  ],
+  "Nutrition1Doses": [
+   4,
+   "2c7830dc1efeeda49d70"
+  ],
+  "PatientVisits": [
+   11,
+   "0c248124bb7a98fed00e"
+  ],
+  "PatientVisits2": [
+   10,
+   "980cb7cb7e66f01ced55"
+  ],
+  "sysDataTables": [
+   1,
+   "f9c1bb5f76e67da6cffa"
+  ]
+ },
+ "JohnSnow.mdb": {
+  "metaBackgrounds": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaDataTypes": [
+   11,
+   "8acda15e164f35cd2c7e"
+  ],
+  "metaDbInfo": [
+   1,
+   "663c8a6ef8d3ede3ea9a"
+  ],
+  "metaFields": [
+   12,
+   "17318b3948f082b5fa87"
+  ],
+  "metaFieldTypes": [
+   28,
+   "122f6864ac784ac20e7c"
+  ],
+  "metaGridColumns": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaImages": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLayerRenderTypes": [
+   4,
+   "d2d3c0de7e9d786c7d2e"
+  ],
+  "metaLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLinks": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapPoints": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMaps": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaPages": [
+   1,
+   "9f8b5b71349f41f01ff9"
+  ],
+  "metaPatterns": [
+   18,
+   "93ec7a18ded7e954eb53"
+  ],
+  "metaPrograms": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaViews": [
+   1,
+   "275c1d1997f8dcca8e64"
+  ],
+  "Survey": [
+   452,
+   "845698d2cb21ec1fd32d"
+  ],
+  "Survey1": [
+   452,
+   "020f6a5daed181d906f8"
+  ]
+ },
+ "Nutrition.mdb": {
+  "codesex": [
+   2,
+   "58648aa3c0852d165352"
+  ],
+  "codesurveygroup": [
+   5,
+   "c650a8f186d982bfc859"
+  ],
+  "metaBackgrounds": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaDataTypes": [
+   11,
+   "8acda15e164f35cd2c7e"
+  ],
+  "metaDbInfo": [
+   1,
+   "98e52f3851d4f8b5259e"
+  ],
+  "metaFields": [
+   62,
+   "312c8195f7af9312ed21"
+  ],
+  "metaFieldTypes": [
+   28,
+   "122f6864ac784ac20e7c"
+  ],
+  "metaGridColumns": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaImages": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLayerRenderTypes": [
+   4,
+   "d2d3c0de7e9d786c7d2e"
+  ],
+  "metaLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaLinks": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapLayers": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMapPoints": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaMaps": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaPages": [
+   2,
+   "388489bcab5a48fbac31"
+  ],
+  "metaPatterns": [
+   18,
+   "93ec7a18ded7e954eb53"
+  ],
+  "metaPrograms": [
+   0,
+   "e3b0c44298fc1c149afb"
+  ],
+  "metaViews": [
+   2,
+   "c5aadb6e7a3978c4c6e6"
+  ],
+  "Nutrition": [
+   3,
+   "bf0d353d36f7826e4cd9"
+  ],
+  "Nutrition1": [
+   3,
+   "91d365e41402d453c539"
+  ],
+  "PatientVisits": [
+   11,
+   "0c248124bb7a98fed00e"
+  ],
+  "PatientVisits2": [
+   11,
+   "2f28f856f52374c3ac29"
+  ],
+  "sysDataTables": [
+   1,
+   "f9c1bb5f76e67da6cffa"
+  ]
+ },
+ "password.mdb": {
+  "Secret": [
+   1,
+   "a3bc0a3e3311ae1f9c58"
+  ]
+ }
+}

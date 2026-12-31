@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "epifiles"
+dynamic = ["version"]
+description = "Reads Epi Info 7 projects without Epi Info or Access. Not a CDC product."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+keywords = ["epidemiology", "public health", "Epi Info", "Access", "mdb"]
+classifiers = ["Development Status :: 3 - Alpha", "Intended Audience :: Healthcare Industry", "Intended Audience :: Science/Research", "Programming Language :: Python :: 3"]
+
+[project.optional-dependencies]
+pandas = ["pandas>=1.5"]
+test = ["pytest>=8", "pandas>=1.5"]
+
+[project.scripts]
+epifiles = "epifiles.__main__:main"
+
+[tool.hatch.version]
+path = "src/epifiles/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

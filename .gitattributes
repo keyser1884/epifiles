@@ -1,0 +1,4 @@
+* text=auto
+*.mdb binary
+*.accdb binary
+*.db binary
