@@ -501,7 +501,7 @@ def test_go_data_records_without_a_questionnaire(tmp_path):
     case = {"outbreakId": "o", "visualId": "1"}
     p = epifiles.open(put(tmp_path / "a.json", case))
     assert p["cases"].pages == ["Cases"] and [r["visualId"] for r in p["cases"].records()] == ["1"]
-    assert p.save(tmp_path / "b.json", "godata") == [] and [f.name for f in tmp_path.iterdir()] == ["a.json", "b.json"]
+    assert p.save(tmp_path / "b.json", "godata") == [] and sorted(f.name for f in tmp_path.iterdir()) == ["a.json", "b.json"]
 
 
 # DHIS2

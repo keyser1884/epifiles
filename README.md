@@ -4,7 +4,7 @@ Reads survey and case files from the programs listed below, and saves them in ot
 
 It has no connection with CDC, the EpiData Association, WHO or the makers of the other programs.
 
-It needs Python 3.10 or later, and has been tested on Windows only. `pip install epifiles` is enough for most formats, or `pip install .` from a copy of the source. A few things need more:
+It needs Python 3.10 or later. It has been tested on Windows, Mac and Linux. `pip install epifiles` is enough for most formats, or `pip install .` from a copy of the source. A few things need more:
 
 - `pip install "epifiles[stats]"` for Stata, SPSS and SAS
 - `pip install "epifiles[r]"` to read R files. Saving them needs nothing extra

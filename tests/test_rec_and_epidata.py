@@ -201,7 +201,7 @@ def test_a_form_name_cannot_choose_where_it_is_written(tmp_path):
     evil = f'<DataFile id="b"><Caption><Text xml:lang="en">../../evil</Text></Caption>{FIELDS}<Records/></DataFile>'
     (tmp_path / "a.epx").write_bytes(epx(4, NEW, extra=evil))
     epifiles.open(tmp_path / "a.epx").export(tmp_path / "deep" / "out")
-    assert [p.name for p in tmp_path.iterdir()] == ["a.epx", "deep"] and len(list((tmp_path / "deep" / "out").iterdir())) == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.epx", "deep"] and len(list((tmp_path / "deep" / "out").iterdir())) == 2
 
 
 def test_damage_fails_cleanly(tmp_path):
