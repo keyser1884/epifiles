@@ -4,12 +4,13 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .model import FileError, read_xml
+from .model import FileError, check_size, read_xml
 
-MAX_SIZE = 1 << 30
+_BLANK = 2_000_000  # cells a workbook can have however few are filled in
 _DATES = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in formats that show a date or time
 
 
@@ -20,11 +21,11 @@ def read(path, formulas: bool = False) -> dict[str, list[list]]:
     """
     path = Path(path)
     try:
-        with zipfile.ZipFile(io.BytesIO(path.read_bytes())) as z:
-            if sum(i.file_size for i in z.infolist()) > MAX_SIZE:
-                raise FileError(f"{path.name} is too big to unzip safely.")
+        data = path.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            check_size(path, sum(i.file_size for i in z.infolist()), len(data))
             return _Workbook(path, z, formulas).sheets()
-    except (zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError, EOFError, ValueError, TypeError, IndexError, AttributeError, OverflowError) as e:
+    except (zipfile.BadZipFile, zlib.error, KeyError, RuntimeError, NotImplementedError, EOFError, ValueError, TypeError, IndexError, AttributeError, OverflowError) as e:
         if isinstance(e, FileError):
             raise
         raise FileError(f"{path.name} is damaged, or it isn't an Excel workbook (.xlsx).") from None
@@ -32,7 +33,7 @@ def read(path, formulas: bool = False) -> dict[str, list[list]]:
 
 class _Workbook:
     def __init__(self, path, z, formulas):
-        self.path, self.z, self.formulas = path, z, formulas
+        self.path, self.z, self.formulas, self.cells, self.filled = path, z, formulas, 0, 0
 
     def xml(self, name, top):
         return read_xml(self.path, self.z.read(name), top, "an Excel workbook (.xlsx)")
@@ -50,11 +51,14 @@ class _Workbook:
         self.start = datetime(1904, 1, 1) if properties is not None and properties.get("date1904") in ("1", "true") else datetime(1899, 12, 30)
         styles = names.get("xl/styles.xml")
         self.dates = self._date_styles(self.xml(styles, "styleSheet")) if styles else set()
-        out = {}
+        out, used = {}, set()
         for s in book.iterfind("sheets/sheet"):
             target = targets[s.get("id")]
             target = target.lstrip("/") if target.startswith("/") else "xl/" + target
             if "worksheets" in target:
+                if target.lower() in used:
+                    raise ValueError
+                used.add(target.lower())
                 out[s.get("name")] = self._rows(self.xml(names[target.lower()], "worksheet"))
         return out
 
@@ -76,11 +80,20 @@ class _Workbook:
                 at = _column(c.get("r")) if c.get("r") else at + 1
                 value = self._value(c)
                 if value is not None:
+                    self.filled += 1
+                    self.count(at + 1 - len(row))
                     row.extend([None] * (at + 1 - len(row)))
                     row[at] = value
         while rows and not rows[-1]:
             rows.pop()
+        self.count(max(map(len, rows), default=0) * len(rows))  # as they'll all be made the same length
         return rows
+
+    def count(self, more):
+        """A cell far to the right makes all those before it, and in time those in every other row, so a small file could fill the memory."""
+        self.cells += max(more, 0)
+        if self.cells > max(_BLANK, 40 * self.filled):
+            raise FileError(f"{self.path.name} is nearly all blank cells, too many to read. Look for a stray value far to the right or a long way down, and delete it.")
 
     def _value(self, c):
         kind, v = c.get("t", "n"), c.findtext("v")

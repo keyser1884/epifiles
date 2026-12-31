@@ -1,13 +1,14 @@
 # epifiles
 
-Reads the files epidemiologists keep surveys and case records in, whichever program made them, and saves them in the format another program needs. Every format opens the same way and gives you the questions as well as the answers. It never changes the file it reads.
+Reads the files epidemiologists keep surveys and case records in, whichever program made them, and saves them in the format another program needs. Every format opens the same way and gives you the answers, and the questions too if the file has them. It never changes the file it reads.
 
 It has no connection with CDC, the EpiData Association, WHO or the makers of the other programs.
 
-It needs Python 3.10 or later and nothing else, except for two groups of formats:
+It needs Python 3.10 or later. `pip install epifiles` is enough for most formats. A few things need more:
 
 - `pip install epifiles[stats]` for Stata, SPSS and SAS
-- `pip install epifiles[r]` for R
+- `pip install epifiles[r]` to read R files. Saving them needs nothing extra
+- `pip install epifiles[pandas]` for `to_frame`
 
 ## Use
 
@@ -19,7 +20,7 @@ form = project["FoodHistory"]       # or project.forms[0]
 
 form.records()                      # a list of dictionaries, one per record
 form.to_frame(labels=True)          # a pandas table, with codes replaced by what they mean
-form.to_csv("food.csv")             # a file for Excel
+form.to_csv("food.csv")             # the answers, without the wording of the questions
 
 form.fields                         # name, question, type, limits, position and so on
 form.choices("Sex")                 # the answers allowed and what they mean
@@ -43,7 +44,15 @@ project.save("food.csv", "redcap", form="FoodHistory") # some endings need the f
 project.save("EColi.edp7", password="...")
 ```
 
-No format holds everything that another one does. `save` returns a list of notes saying what was lost or changed, such as a question whose name was too long. Read them before relying on the copy. Saving replaces a file of the same name.
+No format holds everything that another one does. `save` returns a list of notes saying what was lost or changed, such as a question whose name was too long. Read them before relying on the copy.
+
+Saving replaces a file of the same name, along with the ones that go with it: the `.db` beside a `.prj`, the `.chk` beside a `.rec`, the `.dcf` beside a `.dat` and the `.dbt` beside a `.dbf`. It refuses to replace the file the project was read from, unless that's JSON. It also refuses if a companion file is there but the main one isn't. If saving fails, the old file is still there.
+
+`deleted=True` includes records marked as deleted, and `labels=True` writes what codes mean instead of the codes in a CSV file. For DHIS2, `org_unit` is the ID of the place the records belong to and `date` is the question with the date of each.
+
+On the command line, passwords are asked for, or taken from the environment variable `EPIFILES_PASSWORD`.
+
+None of the results have been opened in Epi Info, EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves, so check the first one you make. [TESTING.md](TESTING.md) says what has been checked. Epi Info 7 is the most likely to refuse the file. A `.prj` file has an encrypted line, written here with the key in CDC's published source, and some of their released versions use another. If yours won't open the project, create an empty one of the same name in Epi Info, choosing SQLite, and save over it. The line that Epi Info wrote is then kept.
 
 You can also save records that didn't come from a file:
 
@@ -57,7 +66,7 @@ Project("cases", [form]).save("cases.sav")
 
 ### JSON
 
-The library's own format is the only one that keeps everything: every question, limit, list of answers, related form and picture. It's plain JSON, meant to be easy for other programs to use:
+The library's own format is the only one that keeps everything the library reads: every question, limit, list of answers, related form, check code and picture. Records marked as deleted are only kept with `deleted=True`. It's plain JSON, meant to be easy for other programs to use:
 
 ```json
 {
@@ -72,7 +81,7 @@ The library's own format is the only one that keeps everything: every question, 
 }
 ```
 
-Dates, times and pictures are written as `{"date": "2024-02-29"}` where the type of the question doesn't already say what they are. A file with only `name`, `fields` and `records` can be opened too.
+Dates, times and pictures are written as `{"date": "2024-02-29"}` where the type of the question doesn't already say what they are. Dates have to be written as `2024-02-29`, times as `14:30` or `14:30:00`, and the two together as `2024-02-29T14:30:00`, with a time zone if there is one. Anything else is kept as text. A file with only `name`, `fields` and `records` can be opened too.
 
 ## Notes on particular formats
 
@@ -86,6 +95,8 @@ Dates, times and pictures are written as `{"date": "2024-02-29"}` where the type
 - Export from KoboToolbox with XML values and headers, not labels, and include the names of the groups. If two questions share a name, KoboToolbox exports only one of them.
 - CSPro's text files need their dictionary: `epifiles.open("census.dat", dictionary="census.dcf")`. Its `.csdb` files have it inside.
 - Go.Data's cases, contacts and so on can be opened with the outbreak they belong to, which says what the questionnaire's questions are: `epifiles.open("cases.json", dictionary="outbreak.json")`. DHIS2's exports can be opened with the metadata, for the same reason. Without them you get the answers and the codes, but not the wording.
+- Damaged files raise `epifiles.FileError`. The exception is Stata, SPSS and SAS, which are read with [pyreadstat](https://github.com/Roche/pyreadstat): a few damaged `.sav` files crash it, and Python with it. Don't open those from people you don't trust in a program that has to stay running.
+- A CSV file is written as the answers are. Excel treats one that starts with `=` as a formula, so save as `.xlsx` if you don't know where the answers came from.
 - Epi Info 7 stores a checkbox that was never touched as unticked, so the two can't be told apart.
 
 `epifiles.AccessFile` reads any Access database, not just Epi Info's. It leaves out calculated columns, attachments and lists of multiple values, which Epi Info doesn't use, and `unsupported(table)` names any it left out.
@@ -94,25 +105,25 @@ Dates, times and pictures are written as `{"date": "2024-02-29"}` where the type
 
 | Program | Files | Reads | Saves |
 |---|---|---|---|
-| Epi Info 7 | `.prj` with `.mdb`, `.accdb` or `.db` | Yes, but not projects on a database server | As a `.prj` with a `.db` |
+| Epi Info 7 | `.prj` with `.mdb`, `.accdb` or `.db`, or any of those alone | Yes, but not projects on a database server | As a `.prj` with a `.db` |
 | | Files from the mobile apps | Not yet | No |
 | | `.edp7` data packages | Yes, with the password, unless the sender changed Epi Info's encryption settings. They have each question's name and type, but not its wording | Yes, with a password |
 | Epi Info 3 and 2000 | `.mdb` | Yes, but not grids | No |
 | Epi Info 6 and earlier | `.rec`, with its `.chk` | Yes, but not encrypted answers | `.rec` and `.chk`, one form at a time |
-| EpiData 3 and earlier | `.rec`, with its `.chk` | The same | The same |
+| EpiData 3 and earlier | `.rec`, with its `.chk` | Yes, but not encrypted answers | `.rec` and `.chk`, one form at a time |
 | EpiData Manager and EntryClient | `.epx`, `.epz` | Yes, but not encrypted projects | Yes |
 | REDCap | The project's `.xml` file, saved with its records | Yes. Uploaded files are named but not extracted | No |
 | | `.csv` export of the raw data, with the data dictionary | Yes | Yes, as `redcap` |
 | ODK Central | `.zip` export or its `.csv` files, with the form | Yes. Encrypted submissions are counted but not read | No |
-| | Submissions in `.xml`, or a `.zip` of them, with the form | The same | A `.zip`, with the form as `.xlsx` |
-| KoboToolbox | `.xlsx` or `.csv` export, with the form | Yes, but not matrix questions, whose columns are read as text | As for ODK |
+| | Submissions in `.xml`, or a `.zip` of them, with the form | Yes, but not encrypted ones | A `.zip`, with the form as `.xlsx` |
+| KoboToolbox | `.xlsx` or `.csv` export, with the form | Yes, but not matrix questions, whose columns are read as text | As ODK's `.zip` |
 | CSPro | `.csdb`, or `.dat` with its `.dcf` | Yes | Yes |
 | Go.Data | `.json` exports | Yes, but not encrypted ones | Yes, as `godata` |
 | DHIS2 | `.json` and `.csv` exports of tracker, events and data values, and data values in `.xml` | Yes | Yes, as `dhis2` |
 | Stata | `.dta` | Yes | Yes |
 | SPSS | `.sav`, `.zsav`, `.por` | Yes | `.sav`, `.zsav` |
 | SAS | `.xpt`, `.sas7bdat` | Yes | `.xpt` |
-| R | `.rds`, `.rdata` | Data frames only | `.rds` |
+| R | `.rds`, `.rdata`, `.rda` | Data frames only, not lists of them | `.rds` |
 | Excel | `.xlsx` | Yes | Yes |
 | Others | `.csv`, `.dbf`, `.json` | Yes | Yes |
 
@@ -120,39 +131,10 @@ Access files from Access 97 onwards are read. Those with a password open if you 
 
 ## Testing
 
-For Access, Microsoft's own driver is the reference. This library reads all 2.4 million values in the 30 Access databases in Epi Info's source code the same way. It also agrees on CDC's viral haemorrhagic fever and contact tracing projects, a large project from a dementia study, and databases made to be awkward, with rows that have moved, text in several alphabets, dates before 1900 and columns added and removed.
-
-On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
-
-The data package reader follows CDC's source code. It was tested on packages of invented records, encrypted with the same .NET classes that Epi Info uses, not on real ones. The one sample CDC publishes doesn't open with any password we could find.
-
-Microsoft's current driver can't open Access 97 files, so those are compared with the older Jet engine that comes with Windows. All 58,000 values in 14 files are the same.
-
-The Epi Info 3 reader follows CDC's own code for upgrading projects to Epi Info 7. It opens the eight projects that the World Health Organization publishes for its hand hygiene surveys, but these hold only a few test records. The rest was tested on an invented project.
-
-The `.rec` reader is checked against R's `foreign` package, which gives the same answers apart from text such as `0x1A` that R takes for a number. All 71 `.rec` files that came with Epi Info 6 open without a problem, and the four datasets that Epi Info 7 still includes unchanged match it exactly. The reader also gives the same 189 records as a Stata copy of a published low birth weight study.
-
-EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones.
-
-The REDCap reader is checked on the test projects published with [REDCapR](https://github.com/OuhscBbmc/REDCapR), which have both the XML file and REDCap's own CSV export. The answers in the two agree, except in a few projects that were changed between one export and the other. Another 28 projects, mostly REDCap's own test material, open without a problem.
-
-For ODK and KoboToolbox, invented records for about 40 published forms were exported with each program's own code, in four styles. All 26,000 answers in ODK Central's exports read the same as the original submissions. So do the 7,500 in KoboToolbox's, apart from two forms with old features that it handles differently and a few that it doesn't accept. Its typed Excel exports round times to the second and drop the time zone, so export values as text if that matters. The forms themselves were compared with [pyxform](https://github.com/XLSForm/pyxform), which ODK uses.
-
-CSPro's files are checked on the examples that come with it, including its census of Popstan, whose data file is written back byte for byte. DHIS2's are checked on the files its developers test it with. For Go.Data, seven of WHO's published questionnaires were filled in with invented answers, because there are no published records.
-
-Saving is tested by writing every sample in every format, reading it back and comparing the answers. Where another program could check the result, it did:
-
-- `.epx` files fit the schema that the EpiData Association publishes.
-- ODK forms are accepted by pyxform.
-- `.edp7` packages are opened by the .NET classes that Epi Info uses.
-- Stata, SPSS, SAS, R, Excel and dBase files are read the same way by other libraries.
-
-What hasn't been done is to open the results in Epi Info, EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves, so check the first one you make. Epi Info 7 is the likeliest to object. A `.prj` file has an encrypted line, written here with the key in CDC's published source, and some of their released versions use another. If yours won't open the project, create an empty one of the same name in Epi Info, choosing SQLite, and save over it. The line that Epi Info wrote is then kept.
-
-None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.
+Each format is checked against the program that made it, or another that reads it, wherever one was available. [TESTING.md](TESTING.md) says how, and which formats have only been tried on invented files. None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.
 
 AI tools were used in writing and testing this.
 
 ## Licence
 
-Apache 2.0. The notes on the Access format published by the [mdbtools](https://github.com/mdbtools/mdbtools) project were the guide to it.
+Apache 2.0. The tables in new Epi Info 7 projects, the key they are written with and some of the test data come from CDC's [Epi Info Community Edition](https://github.com/Epi-Info/Epi-Info-Community-Edition), under the same licence. The notes on the Access format published by the [mdbtools](https://github.com/mdbtools/mdbtools) project were the guide to it.

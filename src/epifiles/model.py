@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import csv
+import functools
 import io
 import re
 import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,6 +21,54 @@ class FileError(ValueError):
 
 class PasswordError(FileError):
     """The file has a password, and it wasn't given or is wrong."""
+
+
+class _Misuse(Exception):
+    """A mistake in how the library was called, rather than in a file."""
+
+
+class NoSuchName(_Misuse, KeyError):
+    pass
+
+
+class WrongKind(_Misuse, ValueError):
+    pass
+
+
+def guarded(read):
+    """Damaged files can go wrong anywhere, so whatever does is reported in the same way."""
+    @functools.wraps(read)
+    def safely(self, *given, **more):
+        try:
+            return read(self, *given, **more)
+        except (FileError, OSError, _Misuse):
+            raise
+        except Exception as e:
+            whose = getattr(self, "name", None) or getattr(getattr(self, "path", None), "name", "The file")
+            raise FileError(f"{whose} couldn't be read. The file is damaged, or it holds something this library doesn't know.") from e
+
+    return safely
+
+
+MOST_PAGES = 10_000
+
+
+def check_size(path, size: int, packed: int):
+    """Refuses a small file that would unzip into something enormous."""
+    if size > 1 << 30 or size > max(32 << 20, 50 * packed):
+        raise FileError(f"{path.name} is too big to unzip safely.")
+
+
+def plain_tables(db, name: str) -> list[str]:
+    """The tables in an SQLite database. Views and calculated columns can be made to run forever, and no survey program uses them."""
+    out = []
+    for kind, table, sql in db.execute("select type, name, sql from sqlite_master where type in ('table', 'view')").fetchall():
+        if kind == "view" or (sql or "").upper().lstrip().startswith("CREATE VIRTUAL"):
+            continue
+        if any(c[6] in (2, 3) for c in db.execute('pragma table_xinfo("{}")'.format(table.replace('"', '""')))):
+            raise FileError(f"{name} has calculated columns in {table}, which this library doesn't read.")
+        out.append(table)
+    return out
 
 
 @dataclass
@@ -79,6 +129,8 @@ class Form:
             self.key_columns, self.id_column, self.parent_column = (key_columns, id_column, parent_column) if key_columns is not None else (["_record"], "_record", None)
             for f in fields:
                 f.page = f.page or 1
+            if max((f.page for f in fields), default=1) > MOST_PAGES:
+                raise FileError(f"{name} has a question on page {max(f.page for f in fields)}, which can't be right.")
             self.pages += [""] * (max((f.page for f in fields), default=1) - len(self.pages))
             twice = [f.name for f in fields if f.has_answer and f.name in self.key_columns]
             if twice:
@@ -89,6 +141,12 @@ class Form:
                     raise ValueError(f"{name} has no question called {', '.join(sorted(r.keys() - known))}.")
             self._rows = [{**{c: None for c in self._columns()}, **({} if key_columns is not None else {"_record": n}), **r} for n, r in enumerate(records, 1)]
 
+    def __init_subclass__(cls):
+        """Each format has its own way of reading these."""
+        for name in ("choices", "grid", "_grid_kinds"):
+            if name in vars(cls):
+                setattr(cls, name, guarded(vars(cls)[name]))
+
     def __repr__(self):
         return f"Form({self.name!r}, {len(self.pages)} pages, {len(self.fields)} fields)"
 
@@ -96,7 +154,7 @@ class Form:
         for f in self.fields:
             if f.name.lower() == name.lower():
                 return f
-        raise KeyError(f"{self.name} has no field called {name}.")
+        raise NoSuchName(f"{self.name} has no field called {name}.")
 
     @property
     def is_related(self) -> bool:
@@ -110,6 +168,7 @@ class Form:
         self.problems = list(self.notes)
         return [dict(r) for r in self._rows or ()]
 
+    @guarded
     def records(self, deleted: bool = False, labels: bool = False) -> list[dict]:
         """One dictionary per record. A question with no answer is None.
 
@@ -136,7 +195,7 @@ class Form:
     def grid(self, name: str) -> list[dict]:
         f = self[name]
         if f.type != "grid":
-            raise ValueError(f"{f.name} isn't a grid.")
+            raise WrongKind(f"{f.name} isn't a grid.")
         return self._grid_forms[f.name].records() if f.name in self._grid_forms else []
 
     def _grid_columns(self, name: str) -> list[str]:
@@ -182,7 +241,7 @@ class Project:
         for f in self.forms:
             if f.name.lower() == name.lower():
                 return f
-        raise KeyError(f"{self.name} has no form called {name}.")
+        raise NoSuchName(f"{self.name} has no form called {name}.")
 
     def tables_to_save(self, deleted: bool = False) -> list[Form]:
         """Every form with its records read, and every grid as a form of its own."""
@@ -230,15 +289,28 @@ class Project:
         """Writes a CSV file for each form and grid that has a table, and returns how many rows each one has."""
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        out = {}
+        out, taken = {}, set()
+
+        def place(name: str) -> Path:
+            base = safe = safe_name(name)
+            n = 1
+            while safe.lower() in taken:
+                n += 1
+                safe = f"{base}_{n}"
+            taken.add(safe.lower())
+            path = folder / f"{safe}.csv"
+            if path.exists() and self.format and self.path.exists() and path.samefile(self.path):
+                raise FileError(f"That would replace {path.name}, which is the file being read. Choose another folder.")
+            return path
+
         for form in self.forms:
             if not form.has_records:
                 continue
-            out[form.name] = form.to_csv(folder / f"{safe_name(form.name)}.csv", deleted, labels)
+            out[form.name] = form.to_csv(place(form.name), deleted, labels)
             for f in form.fields:
                 if f.type == "grid" and form.reads_grids:
                     rows, name = form.grid(f.name), f"{form.name}_{f.name}"
-                    out[name] = write_csv(folder / f"{safe_name(name)}.csv", ["FKEY", *form._grid_columns(f.name)], rows)
+                    out[name] = write_csv(place(name), ["FKEY", *form._grid_columns(f.name)], rows)
         return out
 
 
@@ -265,10 +337,30 @@ def decode(raw: bytes, encoding: str | None) -> str:
         return raw.decode("cp1252", "replace")
 
 
+class _Started(Exception):
+    pass
+
+
+def _refuse_entities(path: Path, data: bytes):
+    """Entities can only be defined before the first element, so this stops there. Looking for the word isn't enough, because of encodings."""
+    def found(*_):
+        raise FileError(f"{path.name} defines XML entities, which can be used to do harm and aren't needed, so it wasn't read.")
+
+    def started(*_):
+        raise _Started
+
+    p = expat.ParserCreate()
+    p.EntityDeclHandler, p.StartElementHandler = found, started
+    try:
+        p.Parse(data, True)
+    except (_Started, expat.ExpatError, LookupError, ValueError) as e:
+        if isinstance(e, FileError):
+            raise
+
+
 def read_xml(path: Path, data: bytes, top: str | None, what: str):
     """The first element of an XML file, which must be called top if that's given. Namespaces are dropped from every name."""
-    if b"<!ENTITY" in data:
-        raise FileError(f"{path.name} defines XML entities, which can be used to do harm and aren't needed, so it wasn't read.")
+    _refuse_entities(path, data)
     try:
         root = ET.fromstring(data)
     except (ET.ParseError, LookupError, ValueError):
@@ -302,7 +394,7 @@ def day(s: str, order: str, years_from: int | None = None):
     A two-digit year only counts if years_from says which hundred years it belongs to: from 1930, 29 is 2029.
     """
     parts = s.replace("-", "/").replace(".", "/").split("/")
-    if len(parts) != 3 or not all(p.strip().isdigit() for p in parts):
+    if len(parts) != 3 or not all(p.strip().isdecimal() for p in parts):
         return None
     d = dict(zip(order, parts))
     year = int(d["y"])
@@ -312,7 +404,7 @@ def day(s: str, order: str, years_from: int | None = None):
         return None
     try:
         return datetime(year, int(d["m"]), int(d["d"])).date()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -320,7 +412,7 @@ def clock(s: str):
     parts = s.replace(".", ":").split(":")
     try:
         return datetime(2000, 1, 1, *(int(p) for p in parts)).time() if 2 <= len(parts) <= 3 else None
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 

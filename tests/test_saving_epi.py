@@ -62,6 +62,9 @@ def test_rec(tmp_path):
 def test_rec_keeps_status_and_replaces_an_old_check_file(tmp_path):
     f = Form("Old", [Field("A", "", "text")], key_columns=["_record", "_status"], id_column="_record", records=[{"_record": 1, "_status": "deleted", "A": "x"}, {"_record": 2, "_status": "verified", "A": "y"}, {"_record": 3, "_status": "normal", "A": "z"}])
     (tmp_path / "old.chk").write_text("LABELBLOCK\nLABEL a\n x Wrong\nEND\nEND\nA\nCOMMENT LEGAL USE a\nEND\n")
+    with pytest.raises(FileError, match="already a file called that"):  # it isn't clear whose it is
+        Project(tmp_path / "old", [f]).save(tmp_path / "old.rec", deleted=True)
+    (tmp_path / "old.rec").write_text("1 1\n#a 1 1 30 1 2 0 0 112 \nx!\n")
     Project(tmp_path / "old", [f]).save(tmp_path / "old.rec", deleted=True)
     form = epifiles.open(tmp_path / "old.rec").forms[0]
     assert [(r["_status"], r["A"]) for r in form.records(True)] == [("deleted", "x"), ("verified", "y"), ("normal", "z")]

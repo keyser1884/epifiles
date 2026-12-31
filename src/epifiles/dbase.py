@@ -53,6 +53,8 @@ def read(path, encoding: str | None = None) -> Project:
         if code == "C":
             width, decimals = width + 256 * decimals, 0  # longer than 255 characters
         if code not in ("0", "G", "P", "Q"):
+            if not width:
+                raise damaged
             fields.append(Field(name, "", _KINDS.get(code, "text"), page=1, max_length=width if code == "C" else None, details={"code": code, "width": width, "decimals": decimals}))
             places.append((code, offset, width))
         offset += width

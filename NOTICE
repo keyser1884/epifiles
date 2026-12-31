@@ -1,6 +1,16 @@
 epifiles
+Copyright 2026 Rich Vickers
 
-Test data in tests/data is from Epi Info Community Edition by the US Centers for
-Disease Control and Prevention, or made from it,
+This includes material from Epi Info Community Edition by the US Centers for
+Disease Control and Prevention,
 https://github.com/Epi-Info/Epi-Info-Community-Edition, under the Apache License
-2.0. This is not a CDC product.
+2.0:
+
+- src/epifiles/epiinfo7_tables.py has the table definitions, standard rows and
+  reserved words, taken from its sample database and source code and rewritten
+  in Python.
+- Other modules for Epi Info's files follow its source code, and were rewritten
+  in Python.
+- Test data in tests/data is from it, or made from it.
+
+This is not a CDC product.

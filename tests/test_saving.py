@@ -231,11 +231,11 @@ def test_the_least_a_json_file_can_have(tmp_path):
 
 def test_files_next_to_the_one_being_saved_are_left_alone(tmp_path):
     p = Project(tmp_path / "x", [Form("A", [Field("n", "", "number")], records=[{"n": 1}])])
-    for name, endings in (("s.csdb", (".dat", ".dcf", ".db")), ("s.sav", (".chk", ".prj", ".dbt")), ("s.rec", (".prj", ".dat")), ("s.json", (".chk", ".db"))):
+    for name, endings in (("s.csdb", (".dat", ".dcf", ".db")), ("s.sav", (".chk", ".prj", ".dbt")), ("t.rec", (".prj", ".dat")), ("s.json", (".chk", ".db"))):
         for e in endings:
-            (tmp_path / f"s{e}").write_bytes(b"mine")
+            (tmp_path / f"{name[0]}{e}").write_bytes(b"mine")
         p.save(tmp_path / name)
-        assert all((tmp_path / f"s{e}").read_bytes() == b"mine" for e in endings)
+        assert all((tmp_path / f"{name[0]}{e}").read_bytes() == b"mine" for e in endings)
     assert not [f for f in tmp_path.iterdir() if f.name.startswith(".epifiles")]
 
 

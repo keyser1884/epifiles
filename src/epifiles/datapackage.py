@@ -14,13 +14,12 @@ from pathlib import Path
 
 from . import aes, epiinfo7
 from .access import AccessFile
-from .model import Field, FileError, PasswordError, Project, number, read_xml
+from .model import Field, FileError, MOST_PAGES, PasswordError, Project, number, read_xml
 from .model import Form as BaseForm
 
 # Epi Info uses these unless the sender sets their own
 _SALT, _START, _ROUNDS = b"JrudNkxXEzUj3Ij9KhHfzlZyonwVW45b", b":!0wn4f#;FHy>Yi;", 4
 _MARK = b"[[EPIINFO7_DATAPACKAGE]]"
-MAX_SIZE = 1 << 30
 _NAMES = {"Text": 1, "TextUppercase": 3, "Multiline": 4, "Number": 5, "PhoneNumber": 6, "Date": 7, "Time": 8, "DateTime": 9, "Checkbox": 10, "YesNo": 11, "Option": 12, "Image": 14, "Mirror": 15,
           "Grid": 16, "LegalValues": 17, "Codes": 18, "CommentLegal": 19, "GUID": 25, "List": 27}
 _SYSTEM = {"RecStatus", "UniqueKey", "ForeignKey", "GlobalRecordId", "UniqueRowId"}
@@ -38,6 +37,8 @@ class PackageForm(BaseForm):
         known = {f.name for f in fields}
         fields += [Field(name, "", "grid", page=1) for name in self._grids if name not in known]
         pages = max([int(e.get("Pages") or 1), *(f.page for f in fields)])
+        if pages > MOST_PAGES:
+            raise ValueError
         super().__init__(e.get("Name"), fields, [""] * pages, parent=e.get("ParentForm") or None)
         self._records = e.findall("Data/Record")
 
@@ -156,7 +157,7 @@ def _unzip(data: bytes, path: Path) -> bytes:
         raise FileError(f"{path.name} is damaged.")
     z = zlib.decompressobj(-15)
     try:
-        out = z.decompress(data[10:], MAX_SIZE)
+        out = z.decompress(data[10:], max(32 << 20, min(50 * len(data), 1 << 30)))
     except zlib.error:
         raise FileError(f"{path.name} is damaged.") from None
     if z.unconsumed_tail:

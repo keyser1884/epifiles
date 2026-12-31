@@ -3,6 +3,7 @@ as JSON, CSV or XML. The metadata can be given as a dictionary, which says what 
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import json
 import xml.etree.ElementTree as ET
@@ -119,7 +120,7 @@ class _Tracker:
             self.rows[sheet.what, uid] = (sheet, row)
         return row
 
-    @property
+    @functools.cached_property
     def places(self):
         return [Choice(k, v.get("name") or k) for k, v in self.meta.places.items()]
 

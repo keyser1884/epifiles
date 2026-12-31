@@ -31,12 +31,11 @@ def make_form(name: str, fields: list[Field], rows: list[list]) -> Form:
 
 def headings(head: list) -> list[str]:
     """A name for every column, all different."""
-    out, taken = [], set()
+    out, taken, counts = [], set(), {}
     for i, h in enumerate(head, 1):
         base = name = as_text(h).strip() or f"Column {i}"
-        n = 1
         while name.lower() in taken:
-            n += 1
+            n = counts[base] = counts.get(base, 1) + 1
             name = f"{base} ({n})"
         taken.add(name.lower())
         out.append(name)

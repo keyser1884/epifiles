@@ -8,18 +8,18 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+import zlib
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-from .model import Choice, Field, FileError, Form, Project, clock, day, number, read_xml
+from .model import Choice, Field, FileError, Form, Project, check_size, clock, day, number, read_xml
 from .saving import Column, as_text, code_text, columns, digits, finite, limits, parents, rename
 
 TYPES = {"ftBoolean": "yes/no", "ftInteger": "number", "ftAutoInc": "number", "ftFloat": "number", "ftDMYDate": "date", "ftMDYDate": "date", "ftYMDDate": "date", "ftDMYAuto": "date", "ftMDYAuto": "date",
          "ftYMDAuto": "date", "ftTime": "time", "ftTimeAuto": "time", "ftUpperString": "uppercase", "ftString": "text", "ftMemo": "multiline"}
 _STATUS = {"rsNormal": "normal", "rsVerified": "verified", "rsDeleted": "deleted"}
-_NEW = re.compile(r'([^=;]+)=(?:"((?:[^"]|"")*)"|([^;]*))(?:;|$)')
-MAX_SIZE = 1 << 30
+_NEW = re.compile(r'(?<![^;])([^=;]+)=(?:"((?:[^"]|"")*)"|([^;]*))(?:;|$)')
 
 
 class EpxForm(Form):
@@ -86,10 +86,9 @@ def read(path) -> Project:
                 inside = [i for i in z.infolist() if not i.is_dir()]
                 if len(inside) != 1:
                     raise FileError(f"{path.name} should have one file inside, and has {len(inside)}.")
-                if inside[0].file_size > MAX_SIZE:
-                    raise FileError(f"{path.name} is too big to unzip safely.")
+                check_size(path, inside[0].file_size, len(data))
                 data = z.read(inside[0])
-        except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
             raise FileError(f"{path.name} is damaged and can't be unzipped.") from None
     root = read_xml(path, data, "EpiData", "an EpiData file")
     if root.get("Password") or root.get("password") or root.find("Crypto") is not None or root.find("Encrypted") is not None:

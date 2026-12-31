@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .model import FileError, PasswordError
+from .model import FileError, NoSuchName, PasswordError, guarded
 
 # Where things are on a page. The second group is in a table's definition, and the third in what it says about a column.
 _Layout = namedtuple("_Layout", "page rows  columns indexes owned start index_size  column_size number variable_at flags fixed_at length")
@@ -88,6 +88,7 @@ class Column:
 class AccessFile:
     """An open Access database. tables lists the names, and rows(name) gives one dictionary per record."""
 
+    @guarded
     def __init__(self, path, password: str | None = None, data: bytes | None = None):
         """data is the database itself, if it came from inside another file. path is then only used for its name."""
         self.path = Path(path)
@@ -136,14 +137,17 @@ class AccessFile:
     def __contains__(self, name: str) -> bool:
         return name.lower() in self._lower
 
+    @guarded
     def columns(self, table: str) -> list[Column]:
         """The columns that rows() returns."""
         return [c for c in self._definition(self._find(table))[0] if _readable(c)]
 
+    @guarded
     def unsupported(self, table: str) -> list[str]:
         """The names of any columns that rows() leaves out: calculated columns, attachments, multiple-value lists and types this library doesn't know."""
         return [c.name for c in self._definition(self._find(table))[0] if not _readable(c)]
 
+    @guarded
     def rows(self, table: str) -> list[dict]:
         return self._read(self._find(table))
 
@@ -151,7 +155,7 @@ class AccessFile:
         try:
             return self._catalog[self._lower[table.lower()]]
         except KeyError:
-            raise KeyError(f"{self.path.name} has no table called {table}.") from None
+            raise NoSuchName(f"{self.path.name} has no table called {table}.") from None
 
     def _page(self, n: int) -> bytes:
         size = self._at.page
@@ -324,11 +328,14 @@ class AccessFile:
             return raw[12 : 12 + size]
         if kind & 1:
             return self._follow(pointer)[:size]
-        out = bytearray()
+        if size > len(self._data):
+            raise FileError(f"{self.path.name} is damaged: a long answer is longer than the file.")
+        out, seen = bytearray(), set()
         while pointer and len(out) < size:
             piece = self._follow(pointer)
-            if len(piece) <= 4:
+            if len(piece) <= 4 or pointer in seen:
                 raise FileError(f"{self.path.name} is damaged: part of a long answer is missing.")
+            seen.add(pointer)
             out += piece[4:]
             pointer = _u32(piece)[0]
         return bytes(out[:size])

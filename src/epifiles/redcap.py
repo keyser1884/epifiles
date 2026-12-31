@@ -18,7 +18,7 @@ _TYPES = {"text": "text", "notes": "multiline", "textarea": "multiline", "radio"
 _STATUS = [("0", "Incomplete"), ("1", "Unverified"), ("2", "Complete")]
 _MORE = ("Identifier", "CustomAlignment", "QuestionNumber", "MatrixGroupName", "MatrixRanking", "FieldAnnotation")
 _FIXED = ("redcap_event_name", "redcap_repeat_instrument", "redcap_repeat_instance", "redcap_data_access_group")
-_LINE_BREAK = re.compile(rb'(?<= Value=")[^"]*[\r\n\t][^"]*(?=")')
+_LINE_BREAK = re.compile(rb'(?<= Value=")[^"]*(?=")')
 
 
 class RedcapForm(Form):
@@ -396,6 +396,7 @@ def _new(project, path, form, tables, notes):
                 keep = keep | {t.id_column}  # a number that only says what order they were in
         t.key_columns = [k for k in t.key_columns if k not in keep]
         cols = {c.name: c for c in saving.finite(saving.columns(t, notes), t, notes) if c.name not in keep}
+        saving.limits(list(cols.values()), t, notes, "REDCap", dates=True)
         kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or saving.Column(f.name, f, "label", [], []) for f in t.fields if f.name in cols or f.type in ("label", "group") and f.prompt]
         for c, name in zip(kept, saving.rename(kept, 100, notes, "REDCap", lower=True, taken=taken, form=t.name)):
             f = c.field
@@ -423,6 +424,8 @@ def _new(project, path, form, tables, notes):
                 more.update({"Text Validation Min": f.lower if number(f.lower or "") is not None else "", "Text Validation Max": f.upper if number(f.upper or "") is not None else ""})
             elif c.kind in ("date", "datetime", "time"):
                 validation = {"date": "date_ymd", "datetime": "datetime_seconds_ymd", "time": "time_hh_mm_ss"}[c.kind]
+                if c.kind == "date":
+                    more.update({"Text Validation Min": f.lower if saving.iso_day(f.lower) else "", "Text Validation Max": f.upper if saving.iso_day(f.upper) else ""})
                 if any(getattr(v, "microsecond", 0) for v in c.values):
                     notes.append(f"{c.name} in {t.name} has parts of a second, which REDCap doesn't keep.")
             elif c.kind == "yes/no":

@@ -1,0 +1,34 @@
+# How epifiles has been tested
+
+For Access, Microsoft's own driver is the reference. This library reads all 2.4 million values in the 30 Access databases in Epi Info's source code the same way. It also agrees on CDC's viral haemorrhagic fever and contact tracing projects, a large project from a dementia study, and databases made to be awkward, with rows that have moved, text in several alphabets, dates before 1900 and columns added and removed.
+
+On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
+
+The data package reader follows CDC's source code. It was tested on packages of invented records, encrypted with the same .NET classes that Epi Info uses, not on real ones. The one sample CDC publishes doesn't open with any password we could find.
+
+Microsoft's current driver can't open Access 97 files, so those are compared with the older Jet engine that comes with Windows. All 58,000 values in 14 files are the same.
+
+The Epi Info 3 reader follows CDC's own code for upgrading projects to Epi Info 7. It opens the eight projects that the World Health Organization publishes for its hand hygiene surveys, but these hold only a few test records. The rest was tested on an invented project.
+
+The `.rec` reader is checked against R's `foreign` package, which gives the same answers apart from text such as `0x1A` that R takes for a number. All 71 `.rec` files that came with Epi Info 6 open without a problem, and the four datasets that Epi Info 7 still includes unchanged match it exactly. The reader also gives the same 189 records as a Stata copy of a published low birth weight study.
+
+EpiData's own sample project reads correctly, but it is in the first version of the format. Later versions were written from EpiData's source code and tested on files made to match it, not on real ones.
+
+The REDCap reader is checked on the test projects published with [REDCapR](https://github.com/OuhscBbmc/REDCapR), which have both the XML file and REDCap's own CSV export. The answers in the two agree, except in a few projects that were changed between one export and the other. Another 28 projects, mostly REDCap's own test material, open without a problem.
+
+For ODK and KoboToolbox, invented records for about 40 published forms were exported with each program's own code, in four styles. All 26,000 answers in ODK Central's exports read the same as the original submissions. So do the 7,500 in KoboToolbox's, apart from two forms with old features that it handles differently and a few that it doesn't accept. Its typed Excel exports round times to the second and drop the time zone, so export values as text if that matters. The forms themselves were compared with [pyxform](https://github.com/XLSForm/pyxform), which ODK uses.
+
+CSPro's files are checked on the examples that come with it, including its census of Popstan, whose data file is written back byte for byte. DHIS2's are checked on the files its developers test it with. For Go.Data, seven of WHO's published questionnaires were filled in with invented answers, because there are no published records.
+
+Saving is tested by writing every sample in every format, reading it back and comparing the answers. Where another program could check the result, it did:
+
+- `.epx` files fit the schema that the EpiData Association publishes.
+- ODK forms are accepted by pyxform.
+- `.edp7` packages are opened by the .NET classes that Epi Info uses.
+- Stata, SPSS, SAS, R, Excel and dBase files are read the same way by other libraries.
+
+About 60,000 damaged files, made by changing good ones of nearly every kind at random, either opened or raised this library's own error. The exception was two `.sav` files that crashed pyreadstat.
+
+What hasn't been done is to open the results in Epi Info, EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves.
+
+None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.

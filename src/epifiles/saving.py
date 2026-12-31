@@ -62,6 +62,14 @@ def save(project, path, format: str | None = None, **more) -> list[str]:
     more = {k: v for k, v in more.items() if k in takes or v}
     if more.keys() - takes:
         raise FileError(f"Saving as {format} has no option called {', '.join(sorted(more.keys() - takes))}.")
+    above, lost = parents(project.forms), []
+    if format != "json":
+        lost = [f.name for f in project.forms if f.parent is not None and above[f.name] is None]
+        if lost:
+            project = copy(project)
+            project.forms = [copy(f) for f in project.forms]
+            for f in project.forms:
+                f.parent = None if f.name in lost else f.parent
     # It's all written somewhere else first, so that a save that fails leaves whatever was there before
     draft = Path(tempfile.mkdtemp(prefix=".epifiles-", dir=path.parent))
     try:
@@ -70,6 +78,8 @@ def save(project, path, format: str | None = None, **more) -> list[str]:
             if (path.parent / name).is_file():  # a writer only needs to know that these are there, apart from a .prj
                 (shutil.copyfile if name.lower().endswith(".prj") else lambda _, to: to.touch())(path.parent / name, draft / name)
         notes = [*writer(project, draft / path.name, **more), *_general(project, format)]
+        if lost:
+            notes.append(f"These belong to a form that isn't in the project, or to each other in a circle, so they were saved as forms of their own: {', '.join(lost)}.")
         for name in list(beside):
             f = draft / name
             if f.exists() and not f.stat().st_size:  # the writer left it alone, so the real one stays as it is
@@ -78,6 +88,8 @@ def save(project, path, format: str | None = None, **more) -> list[str]:
         for f in draft.iterdir():
             if format != "json" and _is_source(project, path.parent / f.name):
                 raise FileError(f"That would replace {f.name}, which {project.name} was read from. Choose another name.")
+            if f.name != path.name and (path.parent / f.name).exists() and not path.exists():
+                raise FileError(f"Saving {path.name} also writes {f.name}, and there's already a file called that. Choose another name.")
         for f in draft.iterdir():
             os.replace(f, path.parent / f.name)
             beside.discard(f.name)
@@ -111,6 +123,9 @@ def _is_source(project, target: Path) -> bool:
     return target.samefile(source) or target.resolve().with_suffix("") == source.resolve().with_suffix("") and target.suffix.lower() in _TOGETHER.get(source.suffix.lower(), ())
 
 
+_NO_LIMITS = {"csv", "stata", "spss", "sas", "r", "dbase", "godata", "dhis2", "edp7", "cspro"}
+
+
 def _general(project, format: str) -> list[str]:
     """What has to be said whichever writer it was."""
     notes = []
@@ -120,6 +135,10 @@ def _general(project, format: str) -> list[str]:
             notes.append(f"The check code was left out for: {', '.join(having)}.")
         if getattr(project, "programs", None):
             notes.append(f"Saved analysis programs were left out: {', '.join(project.programs)}.")
+    if format in _NO_LIMITS and not (format == project.format.lower()):
+        having = [f"{f.name} in {t.name}" for t in project.forms for f in t.fields if f.has_answer and (f.lower or f.upper)]
+        if having:
+            notes.append(f"The highest and lowest answers allowed were left out for {len(having)} questions, such as {having[0]}.")
     return notes + [f"When {f.name} was read: {p}" for f in project.forms for p in f.problems]
 
 
@@ -244,9 +263,17 @@ def exact(cols: list[Column], form: Form, notes: list[str], program: str, most: 
     return cols
 
 
-def limits(cols: list[Column], form: Form, notes: list[str], program: str, both: bool = False):
+def iso_day(s) -> date | None:
+    try:
+        return date.fromisoformat(s) if re.fullmatch(r"\d{4}-\d\d-\d\d", s or "", re.A) else None
+    except ValueError:
+        return None
+
+
+def limits(cols: list[Column], form: Form, notes: list[str], program: str, both: bool = False, dates: bool = False):
     """Says which questions have limits that a program can't be told about."""
-    lost = [c.name for c in cols if (c.field.lower or c.field.upper) and (c.kind != "number" or both and not (c.field.lower and c.field.upper))]
+    lost = [c.name for c in cols if (c.field.lower or c.field.upper) and (c.kind != "number" or both and not (c.field.lower and c.field.upper))
+            and not (dates and c.kind == "date" and all(x is None or iso_day(x) for x in (c.field.lower or None, c.field.upper or None)))]
     if lost:
         notes.append(f"The highest and lowest answers allowed weren't kept for these in {form.name}, because of how {program} stores them: {', '.join(lost)}.")
 
@@ -279,13 +306,13 @@ def coded(c: Column, form: Form, allowed: str, program: str, notes: list[str], m
     extra = [v for v in dict.fromkeys(x for v in given for x in (v.split() if many else [v])) if v not in listed]
     if extra:
         notes.append(f"{c.name} in {form.name} has answers that weren't in its list, so they were added to it: {', '.join(extra[:5])}{'…' if len(extra) > 5 else ''}.")
-    out, now, changed = [], {}, []
+    out, now, changed, taken, counts = [], {}, [], set(), {}
     for old, label in [*listed.items(), *((x, x) for x in extra)]:
         base = new = re.sub(rf"[^{allowed}]", "_", old, flags=re.A) or "_"
-        n = 1
-        while new.lower() in {x.lower() for x, _ in out}:
-            n += 1
+        while new.lower() in taken:
+            n = counts[base] = counts.get(base, 1) + 1
             new = f"{base}_{n}"
+        taken.add(new.lower())
         if new != old:
             changed.append(f"{old} is {new}")
         out.append((new, " ".join((label or old).split())))
@@ -298,11 +325,23 @@ def coded(c: Column, form: Form, allowed: str, program: str, notes: list[str], m
 def parents(tables: list[Form]) -> dict[str, str | None]:
     """The form each one belongs to. Epi Info 7 says so on the parent instead, with a button that opens the other form."""
     names = {t.name for t in tables}
-    out = {t.name: t.parent if t.parent in names and t.parent != t.name else None for t in tables}
+    out = {t.name: t.parent if t.parent in names else None for t in tables}
+    for name in out:  # forms that belong to each other in a circle have no first one, so one is chosen
+        if any(out[x] == name for x in _line(out, name)):
+            out[name] = None
     for t in tables:
         for f in t.fields:
-            if f.type == "relate" and f.related_form in out and out[f.related_form] is None and f.related_form != t.name:
+            if f.type == "relate" and f.related_form in out and out[f.related_form] is None and f.related_form not in _line(out, t.name):
                 out[f.related_form] = t.name
+    return out
+
+
+def _line(above: dict, name: str | None) -> list[str]:
+    """A form, the one it belongs to, the one that belongs to, and so on."""
+    out = []
+    while name is not None and name not in out:
+        out.append(name)
+        name = above.get(name)
     return out
 
 

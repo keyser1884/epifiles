@@ -6,13 +6,12 @@ table for its answers, named after the form and the page's number, and so does e
 from __future__ import annotations
 
 import sqlite3
-import xml.etree.ElementTree as ET
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 from .access import AccessFile
-from .model import Choice, Field, FileError, Form as BaseForm, Project as BaseProject
+from .model import NoSuchName, Choice, Field, FileError, Form as BaseForm, Project as BaseProject, WrongKind, plain_tables, read_xml
 
 TYPES = {1: "text", 2: "label", 3: "uppercase", 4: "multiline", 5: "number", 6: "phone", 7: "date", 8: "time", 9: "datetime", 10: "checkbox", 11: "yes/no", 12: "option", 13: "button", 14: "image",
          15: "mirror", 16: "grid", 17: "legal values", 18: "codes", 19: "comment legal", 20: "relate", 21: "group", 25: "guid", 27: "list"}
@@ -26,7 +25,7 @@ class _SQLiteFile:
     def __init__(self, path):
         self.path = Path(path)
         with closing(self._connect()) as c:
-            self.tables = [n for (n,) in c.execute("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'")]
+            self.tables = [n for n in plain_tables(c, self.path.name) if not n.lower().startswith("sqlite_")]
         self._lower = {n.lower(): n for n in self.tables}
 
     def _connect(self):
@@ -39,7 +38,7 @@ class _SQLiteFile:
 
     def rows(self, table):
         if table not in self:
-            raise KeyError(f"{self.path.name} has no table called {table}.")
+            raise NoSuchName(f"{self.path.name} has no table called {table}.")
         with closing(self._connect()) as c:
             return [dict(r) for r in c.execute('select * from "{}"'.format(self._lower[table.lower()].replace('"', '""')))]
 
@@ -114,7 +113,7 @@ class Form(BaseForm):
         """The rows of a grid. FKEY is the GlobalRecordId of the record each one belongs to."""
         f = self[name]
         if f.type != "grid":
-            raise ValueError(f"{f.name} isn't a grid.")
+            raise WrongKind(f"{f.name} isn't a grid.")
         columns = [(c["Name"], TYPES.get(c["FieldTypeId"], "text")) for c in self._project._grid_columns(f.details["FieldId"])]
         table = f"{self.name}{self._page_ids[f.page - 1]}{f.name}"
         if table not in self._project._db:
@@ -204,10 +203,7 @@ def _key(v) -> str | None:
 
 
 def _database_for(prj: Path) -> Path:
-    try:
-        root = ET.parse(prj).getroot()
-    except (ET.ParseError, LookupError, ValueError):
-        raise FileError(f"{prj.name} isn't an Epi Info 7 project file.") from None
+    root = read_xml(prj, prj.read_bytes(), None, "an Epi Info 7 project file")
     driver = root.find("CollectedData/Database")
     if driver is None:
         raise FileError(f"{prj.name} isn't an Epi Info 7 project file.")

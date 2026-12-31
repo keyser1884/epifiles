@@ -17,7 +17,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .cspro_words import RESERVED
-from .model import Choice, Field, FileError, Form, PasswordError, Project, day, decode
+from .model import Choice, Field, FileError, Form, PasswordError, Project, day, decode, plain_tables
 from .saving import Column, as_text, columns, one_family, only_order, rename
 
 _NEWLINE = "\u2424"  # stands for a new line inside an answer
@@ -126,6 +126,9 @@ def _label(o: dict) -> str:
     return labels[0].get("text", "") if labels else ""
 
 
+_LONGEST = 1_000_000  # characters in a record
+
+
 def read_dictionary(text: str, name: str) -> dict:
     """A dictionary's levels, records and items, with every item's place worked out."""
     text = text.lstrip("\ufeff \r\n")
@@ -135,7 +138,9 @@ def read_dictionary(text: str, name: str) -> dict:
             raise KeyError
         kind = d["recordType"]
         ends = [kind["start"] + kind["length"], 1, *(i["start"] + i["length"] for level in d["levels"] for i in level["ids"]["items"])]
-        first = max(ends)
+        first, total = max(ends), 0
+        if first > _LONGEST:
+            raise KeyError
         for level in d["levels"]:
             level["name"].lower()
             for record in (level["ids"], *level["records"]):
@@ -156,7 +161,8 @@ def read_dictionary(text: str, name: str) -> dict:
                         i.setdefault("start", place)
                         i["step"], parent = i["length"], i
                         place += i["length"] * i["of"]
-                    if i["start"] < 1 or i["length"] < 1 or i["of"] > 100_000:
+                    total += i["of"]
+                    if i["start"] < 1 or i["length"] < 1 or total > 100_000 or i["start"] + i["step"] * i["of"] > _LONGEST:
                         raise KeyError
                     used.add(i["name"])
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
@@ -446,9 +452,11 @@ def read_database(path: Path) -> Project:
 
 
 def _read_database(path: Path, db) -> Project:
+    tables = {n.lower() for n in plain_tables(db, path.name)}
+    if not {"meta", "cases"} <= tables:
+        raise FileError(f"{path.name} is damaged, or it isn't a CSPro database.")
     d = read_dictionary(db.execute("SELECT dictionary FROM meta").fetchone()[0], path.name)
     project, plan = _project(path, d)
-    tables = {r[0].lower() for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     reader, numbers = _Reader(), Counter()
     cases = [dict(r) for r in db.execute("SELECT * FROM cases ORDER BY file_order")]
     main = plan[0][1]
@@ -869,7 +877,7 @@ def _dictionary_lines(dictionary, title, width, levels, taken_sets=None) -> str:
         missing = 0
         for n, s in enumerate(sets, 1):
             tail = f"_VS{n}"
-            name = (s.get("name") or i.name[: 32 - len(tail)] + tail).upper()
+            name = _clean(s.get("name") or i.name[: 32 - len(tail)] + tail).upper()
             while name in names:
                 n += 1
                 name = i.name[: 32 - len(f"_VS{n}")] + f"_VS{n}"
@@ -882,7 +890,7 @@ def _dictionary_lines(dictionary, title, width, levels, taken_sets=None) -> str:
                 if v.get("special"):
                     missing += 1
                     if i.sets or missing == 1:  # only one code can mean missing
-                        out.append(f"Name={v['special']}")
+                        out.append(f"Name={_clean(v['special'])}")
             out.append("")
 
     for level in levels:

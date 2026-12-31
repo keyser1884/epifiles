@@ -32,6 +32,15 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
             raise FileError(f"There's no encoding called {encoding}. Common ones are utf-8, cp1252 and cp850.") from None
     if not path.is_file():
         raise FileNotFoundError(f"There's no file at {path}.")
+    try:
+        return _open(path, password, encoding, years_from, dictionary)
+    except (FileError, OSError):
+        raise
+    except Exception as e:  # damaged files can go wrong anywhere
+        raise FileError(f"{path.name} couldn't be opened. It's damaged, or it holds something this library doesn't know.") from e
+
+
+def _open(path: Path, password, encoding, years_from, dictionary) -> Project:
     kind = path.suffix.lower()
     if kind == ".dcf" or kind == ".dat" or dictionary is not None and cspro.is_dictionary(dictionary):
         return cspro.read(path, dictionary, encoding)

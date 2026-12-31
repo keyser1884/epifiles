@@ -17,7 +17,7 @@ from . import aes, datapackage
 from .epiinfo7 import TYPES
 from .epiinfo7_tables import RESERVED, ROWS, TABLES
 from .model import Field, FileError, Form
-from .saving import Column, as_text, code_text, columns, exact, finite, limits, mark_of, only_order, parents, rename
+from .saving import Column, as_text, code_text, columns, exact, finite, iso_day, limits, mark_of, only_order, parents, rename
 
 _CODES = {v: k for k, v in TYPES.items()}
 _KINDS = {"number": 5, "date": 7, "time": 8, "datetime": 9, "yes/no": 11, "text": 1, "bytes": 14}
@@ -130,7 +130,8 @@ def _items(t: Form, v: _View, ours: bool, notes: list[str]):
             system.discard(column)  # IDs that mean something become a question, as Epi Info's own have to be GUIDs
     t.key_columns = [k for k in t.key_columns if k not in system]
     cols = {c.name: c for c in exact(finite(columns(t, notes, pictures=True), t, notes), t, notes, "Epi Info")}
-    limits(list(cols.values()), t, notes, "Epi Info")
+    if not ours:
+        limits(list(cols.values()), t, notes, "Epi Info", dates=True)
     kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or Column(f.name, f, "none", [], []) for f in t.fields if f.name in cols or not f.has_answer]
     names = rename(kept, 64, notes, "Epi Info", taken=set() if ours else {"PAGE"}, plain=False, reserved=_SYSTEM if ours else RESERVED, form=t.name)
     now = {c.name: name for c, name in zip(kept, names)}
@@ -315,7 +316,11 @@ class _Writer:
         if i.code in (6, 10):
             out["Pattern"] = ""
         if i.code == 7:
+            # Epi Info reads these in the question's own pattern, and refuses every date if there's only one
+            low, high = iso_day(i.field.lower), iso_day(i.field.upper)
             out.update(Lower="", Upper="")
+            if low or high:
+                out.update({k: f"{d.day:02}-{d.month:02}-{d.year:04}" for k, d in (("Lower", low or date(1, 1, 2)), ("Upper", high or date(9999, 12, 31)))})
         if i.code == 21:
             out.update(List=",".join(i.members), BackgroundColor=-1)
         if i.code == 14:

@@ -10,14 +10,14 @@ import io
 import re
 import uuid
 import zipfile
+import zlib
 from datetime import date, datetime, time
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from . import saving, xlsx
-from .model import Choice, Field, FileError, Form, Project, number, read_table, read_xml
+from .model import Choice, Field, FileError, Form, Project, check_size, number, read_table, read_xml
 
-MAX_SIZE = 1 << 30
 _TYPES = {"string": "text", "text": "text", "int": "number", "integer": "number", "decimal": "number", "range": "number", "select1": "option", "select": "choices", "rank": "choices", "note": "label", "date": "date",
           "time": "time", "datetime": "datetime", "geopoint": "location", "geotrace": "location", "geoshape": "location", "binary": "file", "image": "file", "audio": "file", "video": "file", "file": "file",
           "background-audio": "file", "audit": "file", "start": "datetime", "end": "datetime", "today": "date", "phonenumber": "phone", "boolean": "yes/no", "start-geopoint": "location"}
@@ -369,12 +369,12 @@ def read(path, dictionary, encoding: str | None = None) -> Project:
 
 def _zip(project, path, encoding):
     try:
-        with zipfile.ZipFile(io.BytesIO(path.read_bytes())) as z:
+        data = path.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
             wanted = [i for i in z.infolist() if i.filename.lower().endswith((".csv", ".xml")) and not i.filename.startswith("__MACOSX/")]
-            if sum(i.file_size for i in wanted) > MAX_SIZE:
-                raise FileError(f"{path.name} is too big to unzip safely.")
+            check_size(path, sum(i.file_size for i in wanted), len(data))
             files, names = {i.filename: z.read(i) for i in wanted}, z.namelist()
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError):
+    except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError, EOFError):
         raise FileError(f"{path.name} is damaged, or it isn't a .zip file without a password.") from None
     tables = {n[:-4]: read_table(Path(n), encoding, d) for n, d in files.items() if n.lower().endswith(".csv") and "/" not in n}
     tables = {n: t for n, t in tables.items() if "KEY" in t[0]}
@@ -455,6 +455,7 @@ def _fill(project, form, head, rows, extra, point, key, source):
         form.notes.append(f"{source} has no column for " + ", ".join(missing) + ".")
     if not found and any(f.has_answer for f in form.fields if f.name not in added):
         raise FileError(f"{source} doesn't match the form. If it came from KoboToolbox, export it with XML values and headers, not labels.")
+    asked = {name: form[name] for name in found}
     for n, row in enumerate(rows, 1):
         row = [*row, *[None] * (len(head) - len(row))]
         answers = {name: row[i] for name, i in added.items()}
@@ -465,8 +466,8 @@ def _fill(project, form, head, rows, extra, point, key, source):
             elif at is None and ticks:
                 v = " ".join(code for code, i in ticks.items() if _text(row[i]).lower() in ("1", "true"))
             answers[name] = v
-            if form[name].type == "label" and _text(v).strip():
-                form[name].type = "text"  # a question that can't be changed looks like a note, but can have an answer
+            if asked[name].type == "label" and _text(v).strip():
+                asked[name].type = "text"  # a question that can't be changed looks like a note, but can have an answer
         form._entries.append((*key(row, n), answers))
 
 
@@ -607,7 +608,14 @@ def _any_xml(path, data):
 
 # ---------------------------------------------------------------- writing
 
-_PLACE = r"\s*-?\d+(\.\d+)?\s+-?\d+(\.\d+)?(\s+-?\d+(\.\d+)?){0,2}\s*"
+_NUMBER = re.compile(r"-?\d+(\.\d+)?")
+
+
+def _place(s: str) -> bool:
+    """Latitude and longitude, and sometimes the altitude and how accurate it is."""
+    parts = s.split()
+    return 2 <= len(parts) <= 4 and all(_NUMBER.fullmatch(p) for p in parts)
+
 _BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _FILES = ("image", "audio", "video", "file")
 
@@ -632,6 +640,7 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
             keep.add("_record")
         t.key_columns = [k for k in t.key_columns if k not in keep]
         cols = {c.name: c for c in saving.finite(saving.columns(t, notes, zones=True), t, notes) if c.name not in keep}
+        saving.limits(list(cols.values()), t, notes, "ODK")
         kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or saving.Column(f.name, f, "label", [], []) for f in t.fields if f.name in cols or f.type in ("label", "group") and f.prompt]
         called = saving.rename(kept, 64, notes, "ODK", taken={names[x.name].upper() for x in family if above[x.name] == t.name}, reserved={"META"}, form=t.name)
         said = []
@@ -688,7 +697,7 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
             key = r.get(top.id_column)
             if not (isinstance(key, str) and key.startswith("uuid:")):
                 key = f"uuid:{uuid.uuid5(uuid.NAMESPACE_OID, f'{project.name}|{top.name}|{i}|{saving.mark_of(r)}')}"
-            z.writestr(f"{own}/instances/{i + 1:07}/submission.xml", f'<?xml version="1.0" encoding="utf-8"?>\n<data id={quoteattr(own)} version="1">{entry(top, i)}<meta><instanceID>{escape(key)}</instanceID></meta></data>'.encode())
+            z.writestr(f"{own}/instances/{i + 1:07}/submission.xml", f'<?xml version="1.0" encoding="utf-8"?>\n<data id={quoteattr(own)} version="1">{entry(top, i)}<meta><instanceID>{escape(_BAD.sub("", key))}</instanceID></meta></data>'.encode())
     notes.append(f"The form is in {workbook.name}. In ODK or KoboToolbox, that goes in first.")
     return notes
 
@@ -723,8 +732,8 @@ def _kind(c, t, name: str, lists: list, notes: list[str]) -> tuple[str, str | No
         notes.append(f"{c.name} in {t.name} has control characters that XML doesn't allow, which were left out.")
     said = [xml(v) for v in c.values]
     if f.type == "location":
-        one = all(re.fullmatch(_PLACE, v) for v in c.values if v)
-        many = all(re.fullmatch(rf"({_PLACE};?)+", v) for v in c.values if v)
+        one = all(_place(v) for v in c.values if v)
+        many = all(all(map(_place, v.strip().rstrip(";").split(";"))) for v in c.values if v)
         return own if own in ("geotrace", "geoshape") and many else "geopoint" if one else "text", None, said
     if f.type == "file" and own in _FILES:
         notes.append(f"{c.name} in {t.name} has the names of files, but not the files.")
