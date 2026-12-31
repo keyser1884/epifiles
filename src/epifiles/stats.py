@@ -40,11 +40,13 @@ def read(path, encoding: str | None = None) -> Project:
         labels = meta.variable_value_labels.get(own, {})
         gaps = meta.missing_ranges.get(own, [])
         gone = set(meta.missing_user_values.get(own, []))
-        missing = lambda v: v in gone or any(g["lo"] == v or not isinstance(v, str) and not isinstance(g["lo"], str) and g["lo"] <= v <= g["hi"] for g in gaps)  # noqa: B023, E731
+        missing = lambda v: v in gone or any(_within(v, g) for g in gaps)  # noqa: B023, E731
         choices = [Choice(_plain(v), str(label), missing(v)) for v, label in labels.items()]
         listed = {c.value for c in choices}
-        for v in [*(g["lo"] for g in gaps if g["lo"] == g["hi"]), *sorted(gone)]:
+        within = {v for v in values if v is not None and not isinstance(v, str) and missing(v)}  # a range doesn't list its codes, so the ones that were used are
+        for v in [*(g["lo"] for g in gaps if g["lo"] == g["hi"]), *sorted(gone), *sorted(within)]:
             if _plain(v) not in listed:
+                listed.add(_plain(v))
                 choices.append(Choice(_plain(v), str(_plain(v)), True))
         shape = meta.original_variable_types.get(own) or ""
         kind = "text"
@@ -64,6 +66,13 @@ def read(path, encoding: str | None = None) -> Project:
     project = Project(path, [form])
     project.format, project.title = program, form.title
     return project
+
+
+def _within(v, gap: dict) -> bool:
+    """Whether an answer is in a range of codes for no answer. Dates have them too, but text only has single codes."""
+    lo, hi = gap["lo"], gap["hi"]
+    numbers = all(isinstance(x, (int, float)) for x in (v, lo, hi))
+    return lo == v or not isinstance(v, str) and (numbers or type(v) is type(lo) is type(hi)) and lo <= v <= hi
 
 
 def _plain(v):
@@ -170,9 +179,24 @@ def write_stata(project, path, form=None, deleted=False):
     return notes
 
 
+def _as_range(codes: list, others: list) -> list | None:
+    """More than three codes for no answer, as SPSS can keep them: a range, or a range and one more code. None if an ordinary answer is in the way."""
+    if not all(isinstance(v, (int, float)) for v in codes):
+        return None
+    codes = sorted(codes)
+    real = [v for v in others if isinstance(v, (int, float)) and v not in codes]
+    for some, one in ((codes, []), (codes[1:], codes[:1]), (codes[:-1], codes[-1:])):
+        if not any(some[0] <= v <= some[-1] for v in real):
+            return [{"lo": some[0], "hi": some[-1]}, *one]
+    return None
+
+
 def write_spss(project, path, form=None, deleted=False):
     notes, table, cols, names, frame, labels = _write(project, path, form, deleted, "SPSS", 64)
     gaps = {n: [x.value for x in c.choices if x.missing] for n, c in zip(names, cols)}
+    for c, n in zip(cols, names):
+        if len(gaps[n]) > 3:
+            gaps[n] = _as_range(gaps[n], [*c.values, *(x.value for x in c.choices)]) or gaps[n]
     for n, g in list(gaps.items()):
         if len(g) > 3:
             notes.append(f"{n} has more than three codes for missing answers, and SPSS only allows three.")

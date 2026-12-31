@@ -141,10 +141,39 @@ def test_spss_codes_for_no_answer(tmp_path):
     assert [r["b"] for r in form.records()] == [1, 5, 7]
 
 
+DAYS = (date(2020, 1, 1) - date(1582, 10, 14)).days * 86400  # as SPSS counts them
+
+
+def test_spss_ranges_of_codes_for_no_answer(tmp_path):
+    stat, pd = pytest.importorskip("pyreadstat"), pytest.importorskip("pandas")
+    frame = pd.DataFrame({"age": [30.0, 999.0, 997.0, 45.0, 996.0, 998.0, None], "low": [-5.0, 3.0, -1.0, 4.0, 0.0, 9.0, 99.0], "none": [1.0] * 7, "day": [date(2020, 1, n) for n in range(1, 8)]})
+    stat.write_sav(frame, str(tmp_path / "a.sav"), variable_value_labels={"age": {997: "Refused"}}, missing_ranges={"age": [{"lo": 996, "hi": 999}], "low": [{"lo": float("-inf"), "hi": -1}, 99], "none": [{"lo": 7, "hi": 9}], "day": [{"lo": DAYS + 86400, "hi": DAYS + 3 * 86400}]})
+    first = epifiles.open(tmp_path / "a.sav")
+    notes = first.save(tmp_path / "b.sav")
+    assert not said(notes, "more than three codes")
+    for form in (first.forms[0], epifiles.open(tmp_path / "b.sav").forms[0]):
+        kinds = {f.name: f.type for f in form.fields}
+        assert kinds["age"] == "number" and {c.value: c.label for c in form.choices("age") if c.missing} == {996: "996", 997: "Refused", 998: "998", 999: "999"}
+        assert {c.value for c in form.choices("low") if c.missing} == {-5, -1, 99}
+        assert not form.choices("none") and kinds["day"] == "date"
+        days = {c.value for c in form.choices("day") if c.missing}
+        assert days == ({date(2020, 1, 2), date(2020, 1, 3), date(2020, 1, 4)} if form is first.forms[0] else set())
+    assert said(notes, "day is a date")  # and what its codes mean is left out
+
+
+def test_a_range_of_codes_leaves_ordinary_answers_alone(tmp_path):
+    pytest.importorskip("pyreadstat")
+    codes = lambda *n: [Choice(v, str(v), True) for v in n]  # noqa: E731
+    for given, answers, lost in (((-9, 96, 97, 98, 99), [5], False), ((1, 2, 3, 99), [5], False), ((1, 3, 5, 7), [4], True)):
+        notes = one("number", [*given, *answers], codes(*given)).save(tmp_path / "a.sav")
+        found = {c.value for c in epifiles.open(tmp_path / "a.sav").forms[0].choices("q") if c.missing}
+        assert not found & set(answers) and said(notes, "more than three codes") is lost and (found == set(given)) is not lost
+
+
 def test_spss_allows_three_codes_for_no_answer(tmp_path):
     stat = pytest.importorskip("pyreadstat")
     for most, spoken in ((3, False), (4, True)):
-        notes = one("option", [1, 2], [Choice(n, f"Reason {n}", True) for n in range(1, most + 1)]).save(tmp_path / "a.sav")
+        notes = one("option", [1, 2, 1.5, 2.5], [Choice(n, f"Reason {n}", True) for n in range(1, most + 1)]).save(tmp_path / "a.sav")
         assert said(notes, "more than three codes") is spoken
         meta = stat.read_sav(str(tmp_path / "a.sav"), user_missing=True)[1]
         assert [g["lo"] for g in meta.missing_ranges["q"]] == [1, 2, 3] and len(meta.variable_value_labels["q"]) == most
