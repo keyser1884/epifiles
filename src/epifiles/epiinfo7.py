@@ -138,7 +138,10 @@ class Form(BaseForm):
             return []
         rows = self._project._db.rows(f.choices_table)
         column = next((c for c in (rows[0] if rows else ()) if c.lower() == (f.choices_column or "").lower()), None)
-        return [Choice(str(r[column]), str(r[column])) for r in rows if r[column] is not None] if column else []
+        values = [str(r[column]) for r in rows if r[column] is not None] if column else []
+        if f.type == "comment legal":  # the list has f-Female, and only the f is stored
+            return [Choice(v.partition("-")[0], v.partition("-")[2].strip() or v) for v in values]
+        return [Choice(v, v) for v in values]
 
 
 class Project(BaseProject):

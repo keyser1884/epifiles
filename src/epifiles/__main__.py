@@ -13,7 +13,7 @@ def main(argv=None) -> int:
     p.add_argument("project", help="the file to read")
     p.add_argument("folder", nargs="?", help="where to write a CSV file for each form")
     p.add_argument("--save", metavar="FILE", help="write the project to this file, in the format its ending says: " + ", ".join(e for _, endings in FORMATS.values() for e in endings))
-    p.add_argument("--format", choices=list(FORMATS), help="the format to save in, if the file's ending doesn't say. Go.Data's and DHIS2's files end in .json, so they need it")
+    p.add_argument("--format", choices=list(FORMATS), help="the format to save in, if the file's ending doesn't say. REDCap's, Go.Data's and DHIS2's need it, because they end in .csv or .json")
     p.add_argument("--form", help="which form to save, for formats that only hold one")
     p.add_argument("--deleted", action="store_true", help="include records marked as deleted")
     p.add_argument("--labels", action="store_true", help="write what coded answers mean instead of the codes")
@@ -36,6 +36,8 @@ def main(argv=None) -> int:
                 print(f"Wrote {name}.csv, {n} rows")
         if a.save:
             more = {"form": a.form} if a.form else {}
+            if a.format == "edp7" or a.format is None and a.save.lower().endswith(".edp7"):
+                more["password"] = getpass.getpass("Password for the new package: ")
             for note in project.save(a.save, a.format, deleted=a.deleted, **more):
                 print(f"  Note: {note}")
             print(f"Saved {a.save}")

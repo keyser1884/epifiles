@@ -5,15 +5,18 @@ data dictionary. Each instrument becomes a form, with a record for every time it
 """
 from __future__ import annotations
 
+import csv
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 
+from . import saving
 from .model import Choice, Field, FileError, Form, Project, clock, number, read_table, read_xml
 
 _TYPES = {"text": "text", "notes": "multiline", "textarea": "multiline", "radio": "option", "dropdown": "codes", "select": "codes", "sql": "codes", "checkbox": "checkbox", "yesno": "yes/no",
           "truefalse": "yes/no", "calc": "number", "slider": "number", "file": "file", "descriptive": "label"}
 _STATUS = [("0", "Incomplete"), ("1", "Unverified"), ("2", "Complete")]
+_MORE = ("Identifier", "CustomAlignment", "QuestionNumber", "MatrixGroupName", "MatrixRanking", "FieldAnnotation")
 _FIXED = ("redcap_event_name", "redcap_repeat_instrument", "redcap_repeat_instance", "redcap_data_access_group")
 _LINE_BREAK = re.compile(rb'(?<= Value=")[^"]*[\r\n\t][^"]*(?=")')
 
@@ -117,12 +120,13 @@ def _from_xml(root, path) -> Project:
     project.format, project.title = "REDCap", _words(study, "GlobalVariables/StudyName")
     forms = {}
     for d in meta.iterfind("FormDef"):
-        fields = [_item(items[i], lists) for g in d.iterfind("ItemGroupRef") for i in groups[g.get("ItemGroupOID")] if i in items]
+        fields = [_item(items[i], lists) for g in d.iterfind("ItemGroupRef") for i in groups[g.get("ItemGroupOID")] if i in items and i not in _FIXED]
         forms[d.get("OID")] = RedcapForm(d.get("FormName") or d.get("OID"), fields, d.get("Name") or "", missing)
     project.forms = list(forms.values())
     events = {e.get("OID"): e.get("UniqueEventName") for e in meta.iterfind("StudyEventDef")}
     repeats = {(r.get("UniqueEventName"), r.get("RepeatInstrument")) for r in root.iter("RepeatingInstrument")}
     repeating_events = {r.get("UniqueEventName") for r in root.iter("RepeatingEvent")}
+    project.repeating_events = repeating_events
     unknown = set()
     for subject in root.iterfind("ClinicalData/SubjectData"):
         record, group, filled = subject.get("SubjectKey"), None, []
@@ -159,6 +163,7 @@ def _item(e, lists) -> Field:
     if kind == "checkbox":
         code = e.get("OID").partition("___")[2]
         every = _choices(coded.get("CheckboxChoices") or "", "|") if coded is not None else []
+        details.update(Variable=e.get("OID").partition("___")[0], Question=prompt, Options=" | ".join(f"{c}, {label}" for c, label in every))
         prompt = _ticked(prompt, code, every)
     limits = {c.get("Comparator"): c.findtext("CheckValue") for c in e.iterfind("RangeCheck")}
     return _field(e.get("OID"), prompt, kind, e.get("TextValidationType") or ("datetime_" if e.get("DataType") == "datetime" else ""), choices, required=e.get("RequiredField") == "y",
@@ -196,11 +201,13 @@ def read_csv(path, dictionary, encoding: str | None = None) -> Project:
     for d in described:
         name, form, section, kind, prompt, options, note, validation, low, high, _, branching, required = (x.strip() for x in d[:13])
         fields = forms.setdefault(form, [])
-        details = {"SectionHeader": section, "FieldNote": note, "BranchingLogic": branching}
+        details = {"SectionHeader": section, "FieldNote": note, "BranchingLogic": branching, **{k: v.strip() for k, v in zip(_MORE, (d[10], *d[13:])) if v.strip()}}
+        if options and kind in ("calc", "slider", "sql"):
+            details["Calculation" if kind == "calc" else "SliderLabels" if kind == "slider" else "Query"] = options
         prompt = " ".join(prompt.split())
         choices = _choices(options, "|") if kind in ("radio", "dropdown", "checkbox") else []
         if kind == "checkbox":
-            fields += [_field(f"{name}___{_code(c)}", _ticked(prompt, c, choices), kind, "", [], required=required == "y", details={**details, "Variable": name}) for c, _ in choices]
+            fields += [_field(f"{name}___{_code(c)}", _ticked(prompt, c, choices), kind, "", [], required=required == "y", details={**details, "Variable": name, "Question": prompt, "Options": options}) for c, _ in choices]
         else:
             fields.append(_field(name, prompt, kind, validation, choices, required=required == "y", lower=low or None, upper=high or None, details=details))
     project = Project(path)
@@ -222,9 +229,12 @@ def read_csv(path, dictionary, encoding: str | None = None) -> Project:
     extra = [n for n in names if n not in known]
     if not set(names) & known - {key, *_FIXED}:
         raise FileError(f"{path.name} doesn't match {dictionary.name}. Export the raw data, not the labels.")
+    project.repeating_events = set()
     for row in rows:
         row = dict(zip(names, row))
         repeated, instance = row.get("redcap_repeat_instrument"), row.get("redcap_repeat_instance")
+        if instance and not repeated:
+            project.repeating_events.add(row.get("redcap_event_name"))
         for n, form in enumerate(project.forms):
             answers = {f.name: row[f.name] for f in form.fields if f.name in row}
             ticks = {f.name for f in form.fields if f.type == "checkbox"}
@@ -241,3 +251,194 @@ def read_csv(path, dictionary, encoding: str | None = None) -> Project:
         for form in project.forms[:1]:
             form.notes.append(f"{path.name} has columns that {dictionary.name} doesn't describe, which were left out: " + ", ".join(extra))
     return project
+
+
+# ---------------------------------------------------------------- writing
+
+_HEADINGS = ["Variable / Field Name", "Form Name", "Section Header", "Field Type", "Field Label", "Choices, Calculations, OR Slider Labels", "Field Note", "Text Validation Type OR Show Slider Number", "Text Validation Min",
+             "Text Validation Max", "Identifier?", "Branching Logic (Show field only if...)", "Required Field?", "Custom Alignment", "Question Number (surveys only)", "Matrix Group Name", "Matrix Ranking?", "Field Annotation"]
+_KINDS = {"textarea": "notes", "select": "dropdown"}
+
+
+def write_redcap(project, path, form: str | None = None, deleted: bool = False) -> list[str]:
+    """The records as REDCap imports them, in CSV, and a data dictionary that makes the project they belong in."""
+    path, notes = Path(path), []
+    tables = project.tables_to_save(deleted)
+    if tables and all(t.key_columns == RedcapForm.key_columns for t in tables):
+        described, heads, rows = _same(project, tables, notes)
+    else:
+        described, heads, rows = _new(project, path, form, tables, notes)
+    dictionary = path.with_suffix(".dictionary.csv")
+    for file, body in ((dictionary, [_HEADINGS, *described]), (path, [heads, *([r.get(h, "") for h in heads] for r in rows)])):
+        with open(file, "w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(body)
+    notes.append(f"What the questions are is in {dictionary.name}. In REDCap, that goes in first, as the project's data dictionary.")
+    if any(r.get("redcap_repeat_instance") for r in rows):
+        repeated = sorted({r["redcap_repeat_instrument"] for r in rows if r.get("redcap_repeat_instrument")})
+        notes.append(("These have to be made repeating instruments in REDCap before the records go in: " + ", ".join(repeated) if repeated else "The events have to be made repeating ones in REDCap before the records go in") + ".")
+    if any(r.get("redcap_event_name") for r in rows):
+        notes.append("The project has events, which have to be set up in REDCap before the records go in.")
+    return notes
+
+
+def _row(name, form, kind, prompt, **more) -> list[str]:
+    said = {"Variable / Field Name": name, "Form Name": form, "Field Type": kind, "Field Label": prompt, **more}
+    return [said.get(h) or "" for h in _HEADINGS]
+
+
+def _said(v, validation: str = "") -> str:
+    if isinstance(v, bool):
+        return str(int(v))
+    if isinstance(v, (int, float)):
+        s = saving.digits(v)
+        return s.replace(".", ",") if "comma" in validation else s
+    if isinstance(v, datetime):
+        return v.strftime("%H:%M" if validation.startswith("datetime_") and "seconds" not in validation and not v.second else "%H:%M:%S").join((f"{v.date()} ", ""))
+    if isinstance(v, time):
+        return v.strftime("%H:%M" if validation == "time" and not v.second else "%H:%M:%S")
+    return saving.as_text(v)
+
+
+def _same(project, tables, notes):
+    """A project that came from REDCap keeps its own names, types and events."""
+    repeating = getattr(project, "repeating_events", set())
+    described, asked, rows, grouped = [], [], {}, False
+    key = next((f.name for f in tables[0].fields if f.has_answer and not f.name.startswith("redcap_") and f.name != f"{tables[0].name}_timestamp"), "record_id")
+    for t in tables:
+        boxes = set()
+        for f in t.fields:
+            d = f.details
+            kind = _KINDS.get(d.get("kind"), d.get("kind") or "text")
+            if kind == "sql":
+                kind = "dropdown"
+                notes.append(f"{f.name} got its answers from a query, which can't be put in by hand, so it has the answers themselves.")
+            if f.has_answer:
+                asked.append(f.name)
+            if f.name in (f"{t.name}_complete", f"{t.name}_timestamp", "redcap_survey_identifier"):
+                continue
+            name, prompt, options = f.name, f.prompt, " | ".join(f"{c.value}, {_label(c.label)}" for c in t.choices(f.name)) if f.has_answer else ""
+            if kind == "checkbox":
+                name = d.get("Variable") or f.name.partition("___")[0]
+                if name in boxes:
+                    continue
+                boxes.add(name)
+                prompt = d.get("Question", f.prompt.rpartition(": ")[0])
+                options = d.get("Options") or " | ".join(f"{x.name.partition('___')[2]}, {_label(x.prompt.rpartition(': ')[2])}" for x in t.fields if x.name.startswith(name + "___"))
+            more = {h: d.get(k) for h, k in (("Section Header", "SectionHeader"), ("Field Note", "FieldNote"), ("Identifier?", "Identifier"), ("Branching Logic (Show field only if...)", "BranchingLogic"), ("Custom Alignment", "CustomAlignment"),
+                                             ("Question Number (surveys only)", "QuestionNumber"), ("Matrix Group Name", "MatrixGroupName"), ("Matrix Ranking?", "MatrixRanking"), ("Field Annotation", "FieldAnnotation"))}
+            validation = d.get("validation", "") if kind == "text" else ""
+            described.append(_row(name, t.name, kind, prompt, **more, **{"Choices, Calculations, OR Slider Labels": d.get("Calculation") or d.get("SliderLabels") or options, "Text Validation Type OR Show Slider Number": {"int": "integer", "float": "number"}.get(validation, validation),
+                                                                       "Text Validation Min": f.lower, "Text Validation Max": f.upper, "Required Field?": "y" if f.required else ""}))
+        for r in t._rows:
+            record, event, instance, group = (r[k] for k in t.key_columns)
+            repeated = t.name if instance and event not in repeating else ""
+            row = rows.setdefault((record, event, repeated, instance), {key: record, "redcap_event_name": event or "", "redcap_repeat_instrument": repeated, "redcap_repeat_instance": instance or ""})
+            if group:
+                row["redcap_data_access_group"], grouped = group, True
+            for f in t.fields:
+                if f.has_answer and f.name != key:
+                    row[f.name] = _said(r[f.name], f.details.get("validation", ""))
+    if any(c.missing for t in tables for f in t.fields if f.has_answer for c in t.choices(f.name)):
+        notes.append("The project has codes for missing answers, which are ordinary answers in the data dictionary. REDCap has them in its settings.")
+    rows = list(rows.values())
+    fixed = [h for h in _FIXED[:3] if any(r[h] for r in rows)] + (["redcap_data_access_group"] if grouped else [])
+    return described, [key, *fixed, *(n for n in dict.fromkeys(asked) if n != key)], rows
+
+
+def _label(s) -> str:
+    return " ".join(str(s).replace("|", "/").split())
+
+
+def _new(project, path, form, tables, notes):
+    """Anything else becomes a project where the forms that belong to the first one are instruments that repeat."""
+    family = saving.one_family(project, path, form, tables)
+    top, above = family[0], saving.parents(tables)
+    lost = [t.name for t in family[1:] if not t.parent_column]
+    if lost:
+        notes.append(f"These don't say which record of {top.name} each of theirs belongs to, so they were left out: {', '.join(lost)}.")
+        family = [t for t in family if t.name not in lost and above[t.name] not in lost]
+    instruments = saving.rename([saving.Column(t.name, None, "", [], []) for t in family], 50, notes, "REDCap", lower=True)
+    taken = {n.upper() for n in _FIXED} | {f"{i}_{end}".upper() for i in instruments for end in ("complete", "timestamp")}
+    described, asked, rows, places = [], [], [], {}
+    missing = False
+    for t, instrument in zip(family, instruments):
+        ids = [r.get(t.id_column) for r in t._rows] if t.id_column else [None] * len(t._rows)
+        counted = None in ids or len({saving.code_text(i) for i in ids}) < len(ids)
+        if t is top:
+            main = saving.rename([saving.Column("record_id" if counted else t.id_column.lstrip("_") + "_id" * (t.id_column == "_record"), None, "", [], [])], 100, [], "REDCap", lower=True, taken=taken)[0]
+            described.append(_row(main, instrument, "text", "Record ID"))
+            keep = {t.id_column} if not counted else set()
+            made = [{main: str(n) if counted else saving.code_text(i)} for n, i in enumerate(ids, 1)]
+            rows += made
+            places[t.name] = {i: (r[main], None) for i, r in zip(ids, made)}
+        else:
+            known, counts, keep, made, orphans = places[above[t.name]], {}, {t.parent_column}, [], 0
+            deep = above[t.name] != top.name
+            up = saving.rename([saving.Column(f"{instrument}_belongs_to", None, "", [], [])], 100, [], "REDCap", taken=taken)[0] if deep else None
+            if deep:
+                described.append(_row(up, instrument, "text", f"Which {above[t.name]} this belongs to", **{"Text Validation Type OR Show Slider Number": "integer"}))
+                asked.append(up)
+            places[t.name] = {}
+            for r, i in zip(t._rows, ids):
+                if r[t.parent_column] not in known:
+                    orphans += 1
+                    made.append(None)
+                    continue
+                record, instance = known[r[t.parent_column]]
+                counts[record] = counts.get(record, 0) + 1
+                made.append({main: record, "redcap_repeat_instrument": instrument, "redcap_repeat_instance": str(counts[record]), **({up: str(instance)} if deep else {})})
+                places[t.name][i] = record, counts[record]
+            if orphans:
+                notes.append(f"{orphans} records of {t.name} don't belong to any record of {above[t.name]}, so they were left out.")
+            rows += [r for r in made if r]
+            if t.id_column and (t.id_column.startswith("_") or not any(x in family for x in tables if above[x.name] == t.name)) and all(isinstance(i, int) or i is None or str(i).startswith(f"{r[t.parent_column]}/") for i, r in zip(ids, t._rows)):
+                keep = keep | {t.id_column}  # a number that only says what order they were in
+        t.key_columns = [k for k in t.key_columns if k not in keep]
+        cols = {c.name: c for c in saving.finite(saving.columns(t, notes), t, notes) if c.name not in keep}
+        kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or saving.Column(f.name, f, "label", [], []) for f in t.fields if f.name in cols or f.type in ("label", "group") and f.prompt]
+        for c, name in zip(kept, saving.rename(kept, 100, notes, "REDCap", lower=True, taken=taken, form=t.name)):
+            f = c.field
+            prompt = " ".join((f.prompt or "").split()) or ("" if c.kind == "label" else c.name)
+            more = {"Required Field?": "y"} if f.required else {}
+            missing |= any(x.missing for x in c.choices)
+            if f.type == "choices" and c.choices:
+                listed, now = saving.coded(c, t, "A-Za-z0-9_", "REDCap", notes, many=True)
+                described.append(_row(name, instrument, "checkbox", prompt, **more, **{"Choices, Calculations, OR Slider Labels": " | ".join(f"{a}, {_label(b)}" for a, b in listed)}))
+                boxes = {code: f"{name}___{_code(code)}" for code, _ in listed}
+                asked += boxes.values()
+                for r, v in zip(made, c.values):
+                    if r is not None:
+                        ticked = {now[x] for x in saving.code_text(v).split()} if v is not None else ()
+                        r.update({box: str(int(code in ticked)) for code, box in boxes.items()})
+                continue
+            now, kind, validation, options = None, "text", "", ""
+            if c.kind == "label":
+                kind = "descriptive"
+            elif c.choices and c.kind in ("number", "text"):
+                listed, now = saving.coded(c, t, "A-Za-z0-9_.-", "REDCap", notes)
+                kind, options = "radio" if len(listed) < 8 else "dropdown", " | ".join(f"{a}, {_label(b)}" for a, b in listed)
+            elif c.kind == "number":
+                validation = "number" if any(isinstance(v, float) for v in c.values) else "integer"
+                more.update({"Text Validation Min": f.lower if number(f.lower or "") is not None else "", "Text Validation Max": f.upper if number(f.upper or "") is not None else ""})
+            elif c.kind in ("date", "datetime", "time"):
+                validation = {"date": "date_ymd", "datetime": "datetime_seconds_ymd", "time": "time_hh_mm_ss"}[c.kind]
+                if any(getattr(v, "microsecond", 0) for v in c.values):
+                    notes.append(f"{c.name} in {t.name} has parts of a second, which REDCap doesn't keep.")
+            elif c.kind == "yes/no":
+                kind = "yesno"
+            elif f.type == "multiline" or any(isinstance(v, str) and "\n" in v for v in c.values):
+                kind = "notes"
+            described.append(_row(name, instrument, kind, prompt, **more, **{"Choices, Calculations, OR Slider Labels": options, "Text Validation Type OR Show Slider Number": validation}))
+            if c.kind != "label":
+                asked.append(name)
+                for r, v in zip(made, c.values):
+                    if r is not None and v is not None:
+                        r[name] = now[saving.code_text(v)] if now else _said(v)
+        asked.append(f"{instrument}_complete")
+        for r in made:
+            if r:
+                r[f"{instrument}_complete"] = "0"
+    if missing:
+        notes.append("Some codes stand for a missing answer. REDCap has those in a project's settings, so they're ordinary answers in the data dictionary.")
+    repeats = ["redcap_repeat_instrument", "redcap_repeat_instance"] if len(family) > 1 else []
+    return described, [main, *repeats, *asked], rows

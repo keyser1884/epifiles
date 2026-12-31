@@ -200,7 +200,12 @@ def write_xlsx(project, path, deleted=False):
         about += [[t.name, f.name, f.prompt, f.type, f.page, f.required, f.lower, f.upper] for f in t.fields if f.type != "image"]
         lists += [[t.name, f.name, _for_excel(c.value), c.label, c.missing] for f in t.fields if f.has_answer for c in t.choices(f.name)]
     notes = [n for n in notes if "more than one type" not in n]
-    sheets += [("Forms", forms), ("Questions", about), ("Choices", lists)]
+    write_workbook(path, sheets + [("Forms", forms), ("Questions", about), ("Choices", lists)])
+    return notes
+
+
+def write_workbook(path, sheets: list[tuple[str, list[list]]]):
+    """Sheets with a name and rows of cells. The first row is the headings."""
     space, kind = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     top = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -219,6 +224,5 @@ def write_xlsx(project, path, deleted=False):
                 for n, r in enumerate(body):
                     f.write(("<row>" + "".join(_cell(v, "" if n else ' s="4"') for v in r) + "</row>").encode())
                 f.write(b"</sheetData></worksheet>")
-    return notes
 
 

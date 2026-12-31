@@ -8,9 +8,12 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
 
 from .model import Choice, Field, FileError, Form, Project, clock, day, number, read_xml
+from .saving import Column, as_text, code_text, columns, digits, finite, parents, rename
 
 TYPES = {"ftBoolean": "yes/no", "ftInteger": "number", "ftAutoInc": "number", "ftFloat": "number", "ftDMYDate": "date", "ftMDYDate": "date", "ftYMDDate": "date", "ftDMYAuto": "date", "ftMDYAuto": "date",
          "ftYMDAuto": "date", "ftTime": "time", "ftTimeAuto": "time", "ftUpperString": "uppercase", "ftString": "text", "ftMemo": "multiline"}
@@ -170,3 +173,119 @@ def _text(element, tag: str) -> str:
 
 def _item(e, kind: str, prompt: str, left: float, top: float) -> Field:
     return Field(name=e.get("id"), prompt=prompt, type=kind, page=1, details={**e.attrib, "x": left + float(e.get("left") or 0), "y": top + float(e.get("top") or 0)})
+
+
+# ---------------------------------------------------------------- writing
+
+_SPACE = "http://www.epidata.dk/XML/2.0"
+_MARKS = {v: k for k, v in _STATUS.items()}
+_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")  # what XML can't hold
+
+
+def write_epidata(project, path, deleted: bool = False) -> list[str]:
+    """Version 3 of EpiData's own format, whose schema they publish, with every form in one file."""
+    path, notes = Path(path), []
+    tables = project.tables_to_save(deleted)
+    above, now = parents(tables), datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+    files, sets, ids, keys = [], [], {}, {}
+    order = []
+
+    def add(t):  # each form after the one it belongs to, whose key it needs
+        order.append(t)
+        for x in tables:
+            if above[x.name] == t.name and x not in order:
+                add(x)
+
+    for t in tables:
+        if above[t.name] is None and t not in order:
+            add(t)
+    text = lambda s: escape(_BAD.sub("", s or ""), {"\r": "&#13;"})  # noqa: E731
+    say = lambda tag, s: f'<{tag}><Text xml:lang="en">{text(s)}</Text></{tag}>' if s else ""  # noqa: E731
+    bad = set()
+    for n, t in enumerate(order, 1):
+        ids[t.name] = f"datafile_id_{n - 1}"
+        status = [_MARKS.get(r.get("_status"), "rsNormal") for r in t._rows]
+        linked = any(above[x.name] == t.name and x.parent_column for x in tables)
+        t.key_columns = [k for k in t.key_columns if k != "_status" and (k != "_record" or linked or t.id_column != "_record")]
+        cols = finite(columns(t, notes), t, notes)
+        by_name = {c.name: c for c in cols}
+        kept = [c for c in cols if c.name in t.key_columns] + [by_name.get(f.name) or Column(f.name, f, "label", [], []) for f in t.fields if f.name in by_name or f.type in ("label", "group") and f.prompt]
+        parent = keys.get(above[t.name]) if t.parent_column else None
+        taken = {parent.upper()} if parent else set()
+        for c in kept:
+            if c.name == t.id_column and c.name.startswith("_"):
+                c.name = f"{t.name}_id"
+        own = t.parent_column if parent and t.parent_column in by_name else None
+        names = rename([c for c in kept if c.name != own], 64, notes, "EpiData", taken=taken, form=t.name)
+        names = iter(names)
+        names = [parent if c.name == own else next(names) for c in kept]  # the key has the same name in both forms
+        for c, name in zip(kept, names):
+            if linked and c.name in (t.id_column, f"{t.name}_id"):
+                keys[t.name] = name
+        fields, heads, answers = [], [], []
+        for y, (c, name) in enumerate(zip(kept, names)):
+            at = f'top="{10 + 25 * y}" left='
+            if c.kind == "label":
+                heads.append(f'<Heading id="{name}" {at}"10" type="htH3">{say("Caption", " ".join(c.field.prompt.split()))}</Heading>')
+                continue
+            kind, length, places, said = _shape(c, t, notes)
+            if any(_BAD.search(s) for s in said):
+                bad.add(c.name)
+            ref = ""
+            if c.choices and c.kind in ("number", "text"):
+                ref = f' valueLabelRef="labels_{n}_{y}"'
+                sets.append(f'<ValueLabelSet id="labels_{n}_{y}" type="{kind}" scope="vlsInternal">' + "".join(
+                    f'<ValueLabel order="{i}" value={quoteattr(_BAD.sub("", code_text(x.value)))}{" missing=" + chr(34) + "true" + chr(34) if x.missing else ""}><Label xml:lang="en">{text(x.label or code_text(x.value))}</Label></ValueLabel>' for i, x in enumerate(c.choices, 1)) + "</ValueLabelSet>")
+                length = max([length, *(len(code_text(x.value)) for x in c.choices)])
+            mode = "emMustEnter" if c.field.required else "emNoEnter" if c.field.read_only else "emDefault"
+            low, high = (x if number(x or "") is not None else None for x in (c.field.lower, c.field.upper))
+            limits = f'<Ranges><Range start="{low}" end="{high}"/></Ranges>' if low and high and c.kind == "number" else ""
+            fields.append(f'<Field id="{name}" type="{kind}" {at}"200" length="{length}" decimals="{places}" entryMode="{mode}"{" repeat=" + chr(34) + "true" + chr(34) if c.field.repeat_last else ""}{ref}>{say("Question", " ".join((c.field.prompt or name).split()))}{limits}</Field>')
+            answers.append((name, said, c.kind == "text" or kind == "ftString"))
+        if not fields:
+            notes.append(f"{t.name} has no questions with answers, so it has none in EpiData either.")
+        records = []
+        for i, mark in enumerate(status):
+            given = ";".join(f'{name}="{text(said[i].replace(chr(34), chr(34) * 2))}"' if quoted else f"{name}={said[i]}" for name, said, quoted in answers if said[i] != "")
+            records.append(f'<Record status="{mark}">{given}</Record>')
+        key = f'<KeyFields>{"".join(f"<Key fieldRef={quoteattr(k)}/>" for k in dict.fromkeys([parent, keys.get(t.name)]) if k)}</KeyFields>' if keys.get(t.name) or parent else ""
+        files.append(f'<DataFile id="{ids[t.name]}" created="{now}" modified="{now}" afterRecordState="{"arsReturnToParent" if above[t.name] else "arsNewRecord"}">{say("Caption", t.name)}<Sections><Section id="section_{n}" top="0" left="0" width="800" height="{25 * len(kept) + 40}">'
+                     f'<Fields>{"".join(fields)}</Fields><Headings>{"".join(heads)}</Headings></Section></Sections>{key}<Records modified="{now}">\n' + "\n".join(records) + "\n</Records></DataFile>")
+
+    def relation(t) -> str:
+        inside = "".join(relation(x) for x in order if above[x.name] == t.name)
+        return f'<Relation id="relation_{ids[t.name].rpartition("_")[2]}" dataFileRef="{ids[t.name]}">' + (f"<Relations>{inside}</Relations>" if inside else "") + "</Relation>"
+
+    if bad:
+        notes.append(f"These have control characters that XML doesn't allow, which were left out: {', '.join(sorted(bad))}.")
+    title = getattr(project, "title", "") or project.name
+    whole = (f'<?xml version="1.0" encoding="utf-8"?>\n<EpiData xmlns="{_SPACE}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="{_SPACE} {_SPACE}/epx.xsd" version="3" xml:lang="en">'
+             '<Settings dateSeparator="/" timeSeparator=":" decimalSeparator="."/><ProjectSettings autoIncStart="1" timedBackupInterval="10" backupOnShutdown="true" showFieldNames="false" showFieldBorders="true"/>'
+             f'<StudyInfo><Title><Text xml:lang="en">{text(title)}</Text></Title><Author></Author><Created>{now}</Created><Modified>{now}</Modified></StudyInfo>' + (f"<ValueLabelSets>{''.join(sets)}</ValueLabelSets>" if sets else "")
+             + f"<DataFiles>{''.join(files)}</DataFiles><Relations>{''.join(relation(t) for t in order if above[t.name] is None)}</Relations></EpiData>\n").encode("utf-8")
+    if path.suffix.lower() == ".epz":
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr(path.stem + ".epx", whole)
+    else:
+        path.write_bytes(whole)
+    return notes
+
+
+def _shape(c: Column, form: Form, notes: list[str]) -> tuple[str, int, int, list[str]]:
+    """A question's type, how long its answers are, how many decimal places they have, and the answers as text."""
+    if c.kind == "number":
+        said = [digits(v) if v is not None else "" for v in c.values]
+        if not any("." in s for s in said) and all(len(s) <= 16 for s in said) and not any(isinstance(v, float) for v in c.values):
+            return "ftInteger", max([len(s) for s in said] + [1]), 0, said
+        places = max((len(s.partition(".")[2]) for s in said), default=0) or 1
+        return "ftFloat", max((len(s.partition(".")[0]) for s in said), default=1) + 1 + places, places, said
+    if c.kind == "date":
+        return "ftDMYDate", 10, 0, [f"{v.day:02}/{v.month:02}/{v.year:04}" if v else "" for v in c.values]
+    if c.kind == "time" and not any(v and v.microsecond for v in c.values):
+        return "ftTime", 8, 0, [v.strftime("%H:%M:%S") if v else "" for v in c.values]
+    if c.kind == "yes/no":
+        return "ftBoolean", 1, 0, ["" if v is None else "Y" if v else "N" for v in c.values]
+    if c.kind in ("datetime", "time"):
+        notes.append(f"{c.name} in {form.name} was written as text, because EpiData has no type for it.")
+    said = [as_text(v) for v in c.values]
+    return "ftString", max([len(s) for s in said] + [1]), 0, said

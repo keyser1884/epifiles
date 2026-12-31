@@ -129,7 +129,9 @@ def from_dict(data: dict, path="project.json") -> Project:
                 if unknown:
                     raise FileError(f"{path.name} has answers in {d['name']} to questions it doesn't describe: {', '.join(sorted(unknown))}.")
                 rows.append({c: _unpack(r.get(c), kinds.get(c, "")) for c in columns})
-            form = Form(d["name"], fields, d.get("pages"), d.get("check_code") or "", d.get("parent"), rows, d.get("keys", ["_record"]), d.get("id"), d.get("parent_id"))
+            if "keys" not in d and all(r["_record"] is None for r in rows):  # written by hand, or by another program
+                rows = [{**r, "_record": n} for n, r in enumerate(rows, 1)]
+            form = Form(d["name"], fields, d.get("pages"), d.get("check_code") or "", d.get("parent"), rows, d.get("keys", ["_record"]), d.get("id", None if "keys" in d else "_record"), d.get("parent_id"))
             form.title, form.notes = d.get("title") or "", list(d.get("problems", ()))
             project.forms.append(form)
     except (KeyError, TypeError, ValueError, AttributeError, binascii.Error) as e:

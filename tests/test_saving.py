@@ -221,3 +221,9 @@ def test_command_line(tmp_path, capsys):
     assert "Saved" in capsys.readouterr().out and epifiles.open(tmp_path / "e.json")["FoodHistory"].records()
     assert main([str(DATA / "grids.mdb"), "--save", str(tmp_path / "e.dbf"), "--form", "PatientVisits"]) == 0
     assert "Note: " in capsys.readouterr().out
+
+
+def test_the_least_a_json_file_can_have(tmp_path):
+    (tmp_path / "a.json").write_text('{"epifiles": 1, "forms": [{"name": "cases", "fields": [{"name": "age", "type": "number"}], "records": [{"age": 34}, {}]}]}')
+    form = epifiles.open(tmp_path / "a.json").forms[0]
+    assert form.records() == [{"_record": 1, "age": 34}, {"_record": 2, "age": None}] and form.id_column == "_record"

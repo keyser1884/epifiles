@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import io
 import re
+import uuid
 import zipfile
 from datetime import date, datetime, time
 from pathlib import Path
+from xml.sax.saxutils import escape, quoteattr
 
-from . import xlsx
+from . import saving, xlsx
 from .model import Choice, Field, FileError, Form, Project, number, read_table, read_xml
 
 MAX_SIZE = 1 << 30
@@ -371,7 +373,7 @@ def _zip(project, path, encoding):
             wanted = [i for i in z.infolist() if i.filename.lower().endswith((".csv", ".xml")) and not i.filename.startswith("__MACOSX/")]
             if sum(i.file_size for i in wanted) > MAX_SIZE:
                 raise FileError(f"{path.name} is too big to unzip safely.")
-            files = {i.filename: z.read(i) for i in wanted}
+            files, names = {i.filename: z.read(i) for i in wanted}, z.namelist()
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError):
         raise FileError(f"{path.name} is damaged, or it isn't a .zip file without a password.") from None
     tables = {n[:-4]: read_table(Path(n), encoding, d) for n, d in files.items() if n.lower().endswith(".csv") and "/" not in n}
@@ -382,7 +384,7 @@ def _zip(project, path, encoding):
     if mains:
         raise FileError(f"{path.name} has records from more than one form: {', '.join(sorted(mains))}.")
     found = [(Path(n), d) for n, d in sorted(files.items()) if n.lower().endswith(".xml")]
-    if not found:
+    if not found and names:
         raise FileError(f"{path.name} has no records that this library recognises.")
     _submissions(project, found)
 
@@ -601,3 +603,129 @@ def _submissions(project, files):
 
 def _any_xml(path, data):
     return read_xml(path, data, None, "a submission")
+
+
+# ---------------------------------------------------------------- writing
+
+_PLACE = r"\s*-?\d+(\.\d+)?\s+-?\d+(\.\d+)?(\s+-?\d+(\.\d+)?){0,2}\s*"
+_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_FILES = ("image", "audio", "video", "file")
+
+
+def write_odk(project, path, form: str | None = None, deleted: bool = False) -> list[str]:
+    """One form and the ones that belong to it: the records as submissions, in a .zip, and the form as an XLSForm workbook."""
+    from .tables import write_workbook
+
+    path, notes = Path(path), []
+    tables = project.tables_to_save(deleted)
+    family = saving.one_family(project, path, form, tables)
+    top, above = family[0], saving.parents(tables)
+    lost = [t.name for t in family[1:] if not t.parent_column]
+    if lost:
+        notes.append(f"These don't say which record of {top.name} each of theirs belongs to, so they were left out: {', '.join(lost)}.")
+        family = [t for t in family if t.name not in lost and above[t.name] not in lost]
+    names = dict(zip((t.name for t in family), saving.rename([saving.Column(t.name, None, "", [], []) for t in family], 64, notes, "ODK", reserved={"META"})))
+    survey, lists = {t.name: [] for t in family}, [["list_name", "name", "label"]]
+    answers, below, grouped, missing, truth = {}, {}, False, False, False
+    for n, t in enumerate(family):
+        ids = [r.get(t.id_column) for r in t._rows] if t.id_column else [None] * len(t._rows)
+        keep = {t.parent_column} if t is not top else set()
+        if t.id_column and (all(isinstance(i, str) and i.startswith("uuid:") for i in ids) if t is top else t.id_column.startswith("_") and all(isinstance(i, int) or str(i).startswith(f"{r[t.parent_column]}/") for i, r in zip(ids, t._rows))):
+            keep.add(t.id_column)  # what ODK has of its own, or a number that only says what order they were in
+        if t is top and t.id_column == "_record" and ids == list(range(1, len(ids) + 1)):
+            keep.add("_record")
+        t.key_columns = [k for k in t.key_columns if k not in keep]
+        cols = {c.name: c for c in saving.finite(saving.columns(t, notes, zones=True), t, notes) if c.name not in keep}
+        kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or saving.Column(f.name, f, "label", [], []) for f in t.fields if f.name in cols or f.type in ("label", "group") and f.prompt]
+        called = saving.rename(kept, 64, notes, "ODK", taken={names[x.name].upper() for x in family if above[x.name] == t.name}, reserved={"META"}, form=t.name)
+        said = []
+        for y, (c, name) in enumerate(zip(kept, called)):
+            f = c.field
+            grouped |= t is top and "/" in str(f.details.get("path", ""))
+            missing |= any(x.missing for x in c.choices)
+            kind, look, texts = _kind(c, t, f"list_{n}_{y}", lists, notes)
+            truth |= kind == "select_one yes_no"
+            limits = [f". {sign} {x}" for sign, x in ((">=", f.lower), ("<=", f.upper)) if c.kind == "number" and number(x or "") is not None]
+            prompt = " ".join((f.prompt or "").replace("${", "$ {").split()) or name
+            survey[t.name].append([kind, name, prompt, "yes" if f.required and kind != "note" else None, " and ".join(limits) or None, look])
+            if kind != "note":
+                said.append((name, texts))
+        answers[t.name] = said
+        if t is not top:
+            groups = below.setdefault(t.name, {})
+            for i, r in enumerate(t._rows):
+                groups.setdefault(r[t.parent_column], []).append(i)
+            known = {r.get(next(x for x in family if x.name == above[t.name]).id_column) for r in next(x for x in family if x.name == above[t.name])._rows}
+            orphans = sum(len(v) for k, v in groups.items() if k not in known)
+            if orphans:
+                notes.append(f"{orphans} records of {t.name} don't belong to any record of {above[t.name]}, so they were left out.")
+    if truth:
+        lists += [["yes_no", "yes", "Yes"], ["yes_no", "no", "No"]]
+        notes.append("ODK has no question that is only true or false, so those are a choice of yes and no.")
+    if missing:
+        notes.append("Some codes stand for a missing answer. ODK has no way to say so, so they're ordinary answers now.")
+    if grouped:
+        notes.append("The groups that questions were in weren't kept, apart from ones that repeat.")
+
+    def sheet(t):
+        for row in survey[t.name]:
+            yield row
+        for x in family:
+            if above[x.name] == t.name:
+                yield ["begin repeat", names[x.name], x.title or x.name, None, None, None]
+                yield from sheet(x)
+                yield ["end repeat", None, None, None, None, None]
+
+    def entry(t, i) -> str:
+        out = "".join(f"<{name}>{texts[i]}</{name}>" if texts[i] else f"<{name}/>" for name, texts in answers[t.name])
+        for x in family:
+            if above[x.name] == t.name:
+                tag = names[x.name]
+                out += "".join(f"<{tag}>{entry(x, k)}</{tag}>" for k in below[x.name].get(t._rows[i].get(t.id_column), ()))
+        return out
+
+    title, own = top.title or getattr(project, "title", "") or top.name, names[top.name]
+    workbook = path.with_suffix(".form.xlsx")
+    write_workbook(workbook, [("survey", [["type", "name", "label", "required", "constraint", "appearance"], *sheet(top)]), ("choices", lists), ("settings", [["form_title", "form_id", "version"], [title, own, "1"]])])
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for i, r in enumerate(top._rows):
+            key = r.get(top.id_column)
+            if not (isinstance(key, str) and key.startswith("uuid:")):
+                key = f"uuid:{uuid.uuid5(uuid.NAMESPACE_OID, f'{project.name}|{top.name}|{key if key is not None else i}|{i}')}"
+            z.writestr(f"{own}/instances/{i + 1:07}/submission.xml", f'<?xml version="1.0" encoding="utf-8"?>\n<data id={quoteattr(own)} version="1">{entry(top, i)}<meta><instanceID>{escape(key)}</instanceID></meta></data>'.encode())
+    notes.append(f"The form is in {workbook.name}. In ODK or KoboToolbox, that goes in first.")
+    return notes
+
+
+def _kind(c, t, name: str, lists: list, notes: list[str]) -> tuple[str, str | None, list[str]]:
+    """A question's type in an XLSForm, how it looks, and its answers as XML."""
+    f, own = c.field, str(c.field.details.get("type", "")).lower().replace("_", " ")
+    xml = lambda v: escape(_BAD.sub("", "" if v is None else saving.as_text(v)), {"\r": "&#13;"})  # noqa: E731
+    if c.kind == "label":
+        return "note", None, []
+    if c.choices and c.kind in ("number", "text"):
+        many = f.type == "choices"
+        listed, now = saving.coded(c, t, r"\S", "ODK", notes, many)
+        lists += [[name, code, label] for code, label in listed]
+        said = ["" if v is None else " ".join(now[x] for x in saving.code_text(v).split()) if many else now[saving.code_text(v)] for v in c.values]
+        return f"select_{'multiple' if many else 'one'} {name}", None, [escape(_BAD.sub("", s)) for s in said]
+    if c.kind == "yes/no":
+        return "select_one yes_no", None, ["" if v is None else "yes" if v else "no" for v in c.values]
+    if c.kind == "number":
+        whole = all(isinstance(v, int) for v in c.values if v is not None)
+        return "integer" if whole else "decimal", None, ["" if v is None else saving.digits(v) for v in c.values]
+    if c.kind in ("date", "time"):
+        return c.kind, None, [v.isoformat() if v is not None else "" for v in c.values]
+    if c.kind == "datetime":
+        return "dateTime", None, [v.isoformat() if v is not None else "" for v in c.values]
+    if any(_BAD.search(v) for v in c.values if v):
+        notes.append(f"{c.name} in {t.name} has control characters that XML doesn't allow, which were left out.")
+    said = [xml(v) for v in c.values]
+    if f.type == "location":
+        one = all(re.fullmatch(_PLACE, v) for v in c.values if v)
+        many = all(re.fullmatch(rf"({_PLACE};?)+", v) for v in c.values if v)
+        return own if own in ("geotrace", "geoshape") and many else "geopoint" if one else "text", None, said
+    if f.type == "file" and own in _FILES:
+        notes.append(f"{c.name} in {t.name} has the names of files, but not the files.")
+        return own, None, said
+    return "text", "multiline" if f.type == "multiline" or any("\n" in v for v in said) else None, said
