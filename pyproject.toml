@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "epifiles"
 dynamic = ["version"]
-description = "Reads Epi Info 7 projects without Epi Info or Access. Not a CDC product."
+description = "Reads Epi Info and EpiData files. Not a product of CDC or the EpiData Association."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
-keywords = ["epidemiology", "public health", "Epi Info", "Access", "mdb"]
+keywords = ["epidemiology", "public health", "Epi Info", "EpiData", "Access", "mdb"]
 classifiers = ["Development Status :: 3 - Alpha", "Intended Audience :: Healthcare Industry", "Intended Audience :: Science/Research", "Programming Language :: Python :: 3"]
 
 [project.optional-dependencies]

@@ -5,20 +5,18 @@ table for its answers, named after the form and the page's number, and so does e
 """
 from __future__ import annotations
 
-import csv
 import sqlite3
 import xml.etree.ElementTree as ET
 from contextlib import closing
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from .access import AccessFile, FileError
+from .access import AccessFile
+from .model import Choice, Field, FileError, Form as BaseForm, Project as BaseProject
 
 TYPES = {1: "text", 2: "label", 3: "uppercase", 4: "multiline", 5: "number", 6: "phone", 7: "date", 8: "time", 9: "datetime", 10: "checkbox", 11: "yes/no", 12: "option", 13: "button", 14: "image",
          15: "mirror", 16: "grid", 17: "legal values", 18: "codes", 19: "comment legal", 20: "relate", 21: "group", 25: "guid", 27: "list"}
 _SYSTEM = {22, 23, 24, 26, 28}  # the record's status and IDs, which every form has
-_NO_ANSWER = {"label", "button", "mirror", "grid", "relate", "group"}
 _DATE_FORMATS = ("%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M:%S", "%m/%d/%Y")
 
 
@@ -46,67 +44,28 @@ class _SQLiteFile:
             return [dict(r) for r in c.execute('select * from "{}"'.format(self._lower[table.lower()].replace('"', '""')))]
 
 
-@dataclass
-class Field:
-    """One item on a form. page is the page's position, from 1."""
-
-    name: str
-    prompt: str
-    type: str
-    page: int | None = None
-    required: bool = False
-    read_only: bool = False
-    repeat_last: bool = False
-    lower: str | None = None
-    upper: str | None = None
-    pattern: str | None = None
-    max_length: int | None = None
-    choices_table: str | None = None
-    choices_column: str | None = None
-    members: list[str] = field(default_factory=list)
-    related_form: str | None = None
-    position: tuple | None = None  # left, top, width and height, as fractions of the page
-    details: dict = field(default_factory=dict, repr=False)  # everything Epi Info stores about it
-
-    @property
-    def has_answer(self) -> bool:
-        return self.type not in _NO_ANSWER
-
-
-class Form:
+class Form(BaseForm):
     """A form, which Epi Info also calls a view."""
 
+    key_columns = ["GlobalRecordId", "FKEY", "UniqueKey", "RecStatus"]
+
     def __init__(self, project, view, pages, fields):
-        self._project, self._id = project, view["ViewId"]
-        self.name: str = view["Name"]
-        self.is_related = bool(view["IsRelatedView"])
-        self.check_code: str = view.get("CheckCode") or ""
-        self.pages: list[str] = [p["Name"] for p in pages]
+        super().__init__(view["Name"], fields, [p["Name"] for p in pages], view.get("CheckCode") or "")
+        self._project = project
+        self._related = bool(view["IsRelatedView"])
         self._page_ids = [p["PageId"] for p in pages]
-        self.fields: list[Field] = fields
-        self.problems: list[str] = []
 
-    def __repr__(self):
-        return f"Form({self.name!r}, {len(self.pages)} pages, {len(self.fields)} fields)"
-
-    def __getitem__(self, name: str) -> Field:
-        for f in self.fields:
-            if f.name.lower() == name.lower():
-                return f
-        raise KeyError(f"{self.name} has no field called {name}.")
+    @property
+    def is_related(self) -> bool:
+        return self._related
 
     @property
     def has_records(self) -> bool:
         """Epi Info doesn't make a form's tables until data entry starts."""
         return self.name in self._project._db
 
-    def records(self, deleted: bool = False) -> list[dict]:
-        """One dictionary per record, with every page's answers joined.
-
-        Records marked as deleted, with a RecStatus of 0, are left out unless deleted is True. In a related form, FKEY
-        is the GlobalRecordId of the record it belongs to. Anything odd is noted in problems.
-        """
-        self.problems = []
+    def _read(self, deleted: bool) -> list[dict]:
+        """Joins every page's answers. In a related form, FKEY is the GlobalRecordId of the record it belongs to."""
         if not self.has_records:
             return []
         db, out = self._project._db, {}
@@ -166,43 +125,30 @@ class Form:
                 out.append({"FKEY": _key(row.get("fkey")), **{n: _answer(t, row.get(n.lower())) for n, t in columns}})
         return out
 
-    def choices(self, name: str) -> list[str]:
-        """What a drop-down list offers, in the order stored."""
+    def _grid_columns(self, name: str) -> list[str]:
+        return [c["Name"] for c in self._project._grid_columns(self[name].details["FieldId"])]
+
+    def choices(self, name: str) -> list[Choice]:
         f = self[name]
         if not f.choices_table or f.choices_table not in self._project._db:
             return []
         rows = self._project._db.rows(f.choices_table)
         column = next((c for c in (rows[0] if rows else ()) if c.lower() == (f.choices_column or "").lower()), None)
-        return [str(r[column]) for r in rows if r[column] is not None] if column else []
-
-    def to_frame(self, deleted: bool = False):
-        """The records as a pandas table."""
-        import pandas as pd
-
-        return pd.DataFrame(self.records(deleted), columns=self._columns())
-
-    def _columns(self) -> list[str]:
-        return ["GlobalRecordId", "FKEY", "UniqueKey", "RecStatus", *(f.name for n in range(1, len(self.pages) + 1) for f in self.fields if f.page == n and f.has_answer)]
-
-    def to_csv(self, path, deleted: bool = False) -> int:
-        """Writes the records to a file that Excel opens correctly, and returns how many there were. Pictures are left out."""
-        images = {f.name for f in self.fields if f.type == "image"}
-        return _write(path, [c for c in self._columns() if c not in images], self.records(deleted))
+        return [Choice(str(r[column]), str(r[column])) for r in rows if r[column] is not None] if column else []
 
 
-class Project:
+class Project(BaseProject):
     """An Epi Info 7 project. Open its .prj file, or the database itself."""
 
+    format = "Epi Info 7"
+
     def __init__(self, path, password: str | None = None):
-        self.path = Path(path)
-        if not self.path.exists():
-            raise FileNotFoundError(f"There's no file at {self.path}.")
+        super().__init__(path)
         database = _database_for(self.path) if self.path.suffix.lower() == ".prj" else self.path
         with open(database, "rb") as f:
             start = f.read(16)
         self._db = _SQLiteFile(database) if start == b"SQLite format 3\0" else AccessFile(database, password)
         self.database = database
-        self.name = self.path.stem
         for needed in ("metaViews", "metaPages", "metaFields"):
             if needed not in self._db:
                 raise FileError(f"{database.name} is a database, but it isn't an Epi Info 7 project.")
@@ -216,22 +162,12 @@ class Project:
         pages = sorted(self._db.rows("metaPages"), key=lambda p: (p["Position"], p["PageId"]))
         fields = self._db.rows("metaFields")
         names = {v["ViewId"]: v["Name"] for v in views}
-        self.forms: list[Form] = []
         for v in views:
             mine = [p for p in pages if p["ViewId"] == v["ViewId"]]
             number = {p["PageId"]: i for i, p in enumerate(mine, 1)}
             made = [_field(f, number, names) for f in fields if f["ViewId"] == v["ViewId"] and f["FieldTypeId"] not in _SYSTEM]
             made.sort(key=lambda f: (f.page or 0, f.details.get("TabIndex") or 0, f.details["FieldId"]))
             self.forms.append(Form(self, v, mine, made))
-
-    def __repr__(self):
-        return f"Project({self.name!r}, forms={[f.name for f in self.forms]})"
-
-    def __getitem__(self, name: str) -> Form:
-        for f in self.forms:
-            if f.name.lower() == name.lower():
-                return f
-        raise KeyError(f"{self.name} has no form called {name}.")
 
     @property
     def tables(self) -> list[str]:
@@ -251,30 +187,6 @@ class Project:
         rows = [c for c in self._db.rows("metaGridColumns") if c["FieldId"] == field_id and c["FieldTypeId"] not in _SYSTEM]
         return sorted(rows, key=lambda c: c.get("Position") or 0)
 
-    def export(self, folder, deleted: bool = False) -> dict[str, int]:
-        """Writes a CSV file for each form and grid that has a table, and returns how many rows each one has."""
-        folder = Path(folder)
-        folder.mkdir(parents=True, exist_ok=True)
-        out = {}
-        for form in self.forms:
-            if not form.has_records:
-                continue
-            out[form.name] = form.to_csv(folder / f"{form.name}.csv", deleted)
-            for f in form.fields:
-                if f.type == "grid":
-                    rows, name = form.grid(f.name), f"{form.name}_{f.name}"
-                    out[name] = _write(folder / f"{name}.csv", list(rows[0]) if rows else ["FKEY", *(c["Name"] for c in self._grid_columns(f.details["FieldId"]))], rows)
-        return out
-
-
-def _write(path, columns, rows) -> int:
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        w.writerow(columns)
-        for r in rows:
-            w.writerow(["" if r[c] is None else r[c] for c in columns])
-    return len(rows)
-
 
 def _key(v) -> str | None:
     return None if v in (None, "") else str(v).strip("{}").lower()
@@ -283,7 +195,7 @@ def _key(v) -> str | None:
 def _database_for(prj: Path) -> Path:
     try:
         root = ET.parse(prj).getroot()
-    except ET.ParseError:
+    except (ET.ParseError, LookupError, ValueError):
         raise FileError(f"{prj.name} isn't an Epi Info 7 project file.") from None
     driver = root.find("CollectedData/Database")
     if driver is None:

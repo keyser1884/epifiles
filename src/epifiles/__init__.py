@@ -1,6 +1,26 @@
-"""Reads Epi Info 7 projects without Epi Info or Access."""
-from .access import AccessFile, FileError, PasswordError
-from .project import Field, Form, Project
+"""Reads the files epidemiologists keep surveys and case records in. Open anything with epifiles.open(path)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import epidata, epiinfo7, rec
+from .access import AccessFile
+from .model import Choice, Field, FileError, Form, PasswordError, Project
 
 __version__ = "0.1.0"
-__all__ = ["AccessFile", "Field", "FileError", "Form", "PasswordError", "Project"]
+__all__ = ["AccessFile", "Choice", "Field", "FileError", "Form", "PasswordError", "Project", "open"]
+
+
+def open(path, password: str | None = None, encoding: str | None = None) -> Project:
+    """Opens a file in any supported format. encoding is only for old files whose accents come out wrong."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"There's no file at {path}.")
+    kind = path.suffix.lower()
+    if kind == ".rec":
+        return rec.read(path, encoding)
+    if kind in (".epx", ".epz"):
+        return epidata.read(path)
+    if kind in (".prj", ".mdb", ".accdb", ".db", ".sqlite"):
+        return epiinfo7.Project(path, password)
+    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .prj, .mdb, .accdb, .db, .rec, .epx and .epz files.")

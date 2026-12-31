@@ -50,14 +50,14 @@ def test_encrypted_file_does_not_ask_for_a_password(tmp_path):
 
 
 def test_form():
-    p = epifiles.Project(DATA / "EColi.prj")
+    p = epifiles.open(DATA / "EColi.prj")
     form = p["foodhistory"]
     assert [f.name for f in p.forms] == ["FoodHistory", "FoodHistory_NoCheckCode"]
     assert len(form.pages) == 2 and "Field DOB" in form.check_code
     ill = form["ILL"]
     assert (ill.type, ill.prompt, ill.page) == ("yes/no", "Was the patient ill?", 1)
     assert (form["DateofInterview"].lower, form["DateofInterview"].upper) == ("01-15-2011", "12-31-2012")
-    assert form.choices("Sex") == ["F-Female", "M-Male", "U-Unknown"]
+    assert form.choices("Sex") == [epifiles.Choice(x, x) for x in ("F-Female", "M-Male", "U-Unknown")]
     records = form.records()
     assert len(records) == 359 and not form.problems
     first = next(r for r in records if r["CaseID"] == 247)
@@ -66,7 +66,7 @@ def test_form():
 
 
 def test_related_forms_grids_and_deleted_records():
-    p = epifiles.Project(DATA / "grids.mdb")
+    p = epifiles.open(DATA / "grids.mdb")
     parents, visits = p["Nutrition"], p["PatientVisits"]
     assert parents["Visits"].related_form == "PatientVisits" and visits.is_related
     assert (len(parents.records()), len(parents.records(deleted=True))) == (2, 3)
@@ -81,7 +81,7 @@ def test_related_forms_grids_and_deleted_records():
 
 
 def test_sqlite_project():
-    p = epifiles.Project(DATA / "SampleDB.db")
+    p = epifiles.open(DATA / "SampleDB.db")
     oswego = p["Oswego"].records()
     assert len(oswego) == 75 and sum(r["ILL"] for r in oswego) == 46
     vanilla = [r for r in oswego if r["VANILLA"]]
@@ -90,7 +90,7 @@ def test_sqlite_project():
 
 
 def test_frame_and_csv(tmp_path, capsys):
-    form = epifiles.Project(DATA / "EColi.mdb")["FoodHistory"]
+    form = epifiles.open(DATA / "EColi.mdb")["FoodHistory"]
     frame = form.to_frame()
     assert frame.shape[0] == 359 and list(frame)[:4] == ["GlobalRecordId", "FKEY", "UniqueKey", "RecStatus"]
     assert main([str(DATA / "grids.mdb"), str(tmp_path)]) == 0
@@ -103,7 +103,7 @@ def test_never_changes_the_file(tmp_path):
     for name in ("EColi.mdb", "SampleDB.db"):
         copy = tmp_path / name
         shutil.copy(DATA / name, copy)
-        epifiles.Project(copy).export(tmp_path / "out")
+        epifiles.open(copy).export(tmp_path / "out")
         assert copy.read_bytes() == (DATA / name).read_bytes()
         assert {p.name for p in tmp_path.iterdir()} <= {"EColi.mdb", "SampleDB.db", "out"}
 
@@ -116,9 +116,9 @@ def test_unusable_files(tmp_path):
     shutil.copy(DATA / "EColi.prj", tmp_path / "Alone.prj")
     for name in ("a.mdb", "b.prj", "c.prj", "d.mdb", "Alone.prj"):
         with pytest.raises(epifiles.FileError):
-            epifiles.Project(tmp_path / name).forms[0].records()
+            epifiles.open(tmp_path / name).forms[0].records()
     with pytest.raises(epifiles.FileError, match="isn't an Epi Info 7 project"):
-        epifiles.Project(DATA / "awkward.mdb")
+        epifiles.open(DATA / "awkward.mdb")
 
 
 def test_damaged_files_fail_cleanly(tmp_path):
@@ -133,7 +133,7 @@ def test_damaged_files_fail_cleanly(tmp_path):
             struct.pack_into("<I", bad, r.randrange(4096, len(bad) - 4), r.getrandbits(32))
         (tmp_path / "bad.mdb").write_bytes(bad)
         try:
-            for form in epifiles.Project(tmp_path / "bad.mdb").forms:
+            for form in epifiles.open(tmp_path / "bad.mdb").forms:
                 form.records()
         except epifiles.FileError:
             pass

@@ -1,0 +1,219 @@
+"""What every format is turned into: a project has forms, and a form has fields and records."""
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+NO_ANSWER = {"label", "button", "mirror", "grid", "relate", "group"}
+
+
+class FileError(ValueError):
+    """The file can't be read: it's damaged, or it isn't a kind this library supports."""
+
+
+class PasswordError(FileError):
+    """The file has a password, and it wasn't given or is wrong."""
+
+
+@dataclass
+class Choice:
+    """One of the answers a question allows. missing marks codes that stand for no answer, such as 9 for unknown."""
+
+    value: object
+    label: str
+    missing: bool = False
+
+
+@dataclass
+class Field:
+    """One item on a form. page is the page's position, from 1."""
+
+    name: str
+    prompt: str
+    type: str
+    page: int | None = None
+    required: bool = False
+    read_only: bool = False
+    repeat_last: bool = False
+    lower: str | None = None
+    upper: str | None = None
+    pattern: str | None = None
+    max_length: int | None = None
+    choices_table: str | None = None
+    choices_column: str | None = None
+    members: list[str] = field(default_factory=list)
+    related_form: str | None = None
+    position: tuple | None = None  # left, top, width and height, as fractions of the page
+    details: dict = field(default_factory=dict, repr=False)  # everything the file says about it
+
+    @property
+    def has_answer(self) -> bool:
+        return self.type not in NO_ANSWER
+
+
+class Form:
+    """A form, and the records collected with it."""
+
+    key_columns = ["_record", "_status"]  # _status is normal, verified or deleted
+
+    def __init__(self, name: str, fields: list[Field], pages: list[str] | None = None, check_code: str = "", parent: str | None = None):
+        self.name, self.fields, self.check_code, self.parent = name, fields, check_code, parent
+        self.pages: list[str] = pages or [""]
+        self.problems: list[str] = []
+
+    def __repr__(self):
+        return f"Form({self.name!r}, {len(self.pages)} pages, {len(self.fields)} fields)"
+
+    def __getitem__(self, name: str) -> Field:
+        for f in self.fields:
+            if f.name.lower() == name.lower():
+                return f
+        raise KeyError(f"{self.name} has no field called {name}.")
+
+    @property
+    def is_related(self) -> bool:
+        return self.parent is not None
+
+    @property
+    def has_records(self) -> bool:
+        return True
+
+    def _read(self, deleted: bool) -> list[dict]:
+        raise NotImplementedError
+
+    def records(self, deleted: bool = False, labels: bool = False) -> list[dict]:
+        """One dictionary per record. A question with no answer is None.
+
+        Records marked as deleted are left out unless deleted is True. With labels, coded answers are replaced by what
+        they mean. Anything odd is noted in problems.
+        """
+        self.problems = []
+        records = self._read(deleted)
+        if labels:
+            for f in self.fields:
+                meaning = {c.value: c.label for c in self.choices(f.name)} if f.has_answer else {}
+                if meaning:
+                    for r in records:
+                        r[f.name] = meaning.get(r[f.name], r[f.name])
+        return records
+
+    def choices(self, name: str) -> list[Choice]:
+        """The answers a question allows, in the order stored, if it has a list of them."""
+        return self[name].details.get("choices", [])
+
+    def grid(self, name: str) -> list[dict]:
+        raise ValueError(f"{self[name].name} isn't a grid.")
+
+    def _grid_columns(self, name: str) -> list[str]:
+        return []
+
+    def _columns(self) -> list[str]:
+        return [*self.key_columns, *(f.name for n in range(1, len(self.pages) + 1) for f in self.fields if f.page == n and f.has_answer)]
+
+    def to_frame(self, deleted: bool = False, labels: bool = False):
+        """The records as a pandas table."""
+        import pandas as pd
+
+        return pd.DataFrame(self.records(deleted, labels), columns=self._columns())
+
+    def to_csv(self, path, deleted: bool = False, labels: bool = False) -> int:
+        """Writes the records to a file that Excel opens correctly, and returns how many there were. Pictures are left out."""
+        images = {f.name for f in self.fields if f.type == "image"}
+        return write_csv(path, [c for c in self._columns() if c not in images], self.records(deleted, labels))
+
+
+class Project:
+    """An opened file. Its forms are in forms, or by name: project["Survey"]."""
+
+    format = ""
+
+    def __init__(self, path, forms: list[Form] = ()):
+        self.path = Path(path)
+        self.name = self.path.stem
+        self.forms: list[Form] = list(forms)
+
+    def __repr__(self):
+        return f"Project({self.name!r}, {self.format}, forms={[f.name for f in self.forms]})"
+
+    def __getitem__(self, name: str) -> Form:
+        for f in self.forms:
+            if f.name.lower() == name.lower():
+                return f
+        raise KeyError(f"{self.name} has no form called {name}.")
+
+    def export(self, folder, deleted: bool = False, labels: bool = False) -> dict[str, int]:
+        """Writes a CSV file for each form and grid that has a table, and returns how many rows each one has."""
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        out = {}
+        for form in self.forms:
+            if not form.has_records:
+                continue
+            out[form.name] = form.to_csv(folder / f"{safe_name(form.name)}.csv", deleted, labels)
+            for f in form.fields:
+                if f.type == "grid":
+                    rows, name = form.grid(f.name), f"{form.name}_{f.name}"
+                    out[name] = write_csv(folder / f"{safe_name(name)}.csv", ["FKEY", *form._grid_columns(f.name)], rows)
+        return out
+
+
+def safe_name(name: str) -> str:
+    """A form's name comes from the file, so it mustn't be able to choose another folder."""
+    return "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).strip(". ") or "form"
+
+
+def write_csv(path, columns, rows) -> int:
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(columns)
+        for r in rows:
+            w.writerow(["" if r[c] is None else r[c] for c in columns])
+    return len(rows)
+
+
+def decode(raw: bytes, encoding: str | None) -> str:
+    """Old programs didn't record how text was stored, so unless told, this tries UTF-8 and then Windows' Western European."""
+    if encoding:
+        return raw.decode(encoding, "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
+
+
+def number(s: str):
+    """The number written in s, or None if it isn't one. Only plain numbers count, not Python's other spellings."""
+    s = s.strip()
+    if not s or s.strip("0123456789+-.eE"):
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        try:
+            return float(s)
+        except ValueError:
+            return None
+
+
+def day(s: str, order: str):
+    """A full date whose parts are in the given order, such as dmy, or None. A two-digit year isn't a full date."""
+    parts = s.replace("-", "/").replace(".", "/").split("/")
+    if len(parts) != 3 or not all(p.strip().isdigit() for p in parts):
+        return None
+    d = dict(zip(order, parts))
+    if len(d["y"].strip()) != 4:
+        return None
+    try:
+        return datetime(int(d["y"]), int(d["m"]), int(d["d"])).date()
+    except ValueError:
+        return None
+
+
+def clock(s: str):
+    parts = s.replace(".", ":").split(":")
+    try:
+        return datetime(2000, 1, 1, *(int(p) for p in parts)).time() if 2 <= len(parts) <= 3 else None
+    except ValueError:
+        return None

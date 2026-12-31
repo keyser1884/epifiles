@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from .model import FileError, PasswordError
+
 PAGE = 4096
 BOOL, BYTE, INT, LONG, MONEY, FLOAT, DOUBLE, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC, BIGINT = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 19
 _SIMPLE = {BYTE: struct.Struct("<B"), INT: struct.Struct("<h"), LONG: struct.Struct("<i"), FLOAT: struct.Struct("<f"), DOUBLE: struct.Struct("<d"), BIGINT: struct.Struct("<q")}
@@ -18,14 +20,6 @@ _READABLE = {*_SIMPLE, BOOL, MONEY, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC
 _DAY_0 = datetime(1899, 12, 30)
 _u16 = struct.Struct("<H").unpack_from
 _u32 = struct.Struct("<I").unpack_from
-
-
-class FileError(ValueError):
-    """The file can't be read: it's damaged, or it isn't a kind this library supports."""
-
-
-class PasswordError(FileError):
-    """The file has a password, and it wasn't given or is wrong."""
 
 
 def _rc4(key: bytes, data: bytes) -> bytes:
