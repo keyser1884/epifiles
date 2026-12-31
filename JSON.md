@@ -1,6 +1,6 @@
 # The JSON format
 
-This is `epifiles`' own format. It keeps everything the library reads, and it's meant to be easy for other programs to read and write. The smallest useful file is:
+This is `epifiles`' own format. It keeps nearly everything the library reads, and it's meant to be easy for other programs to read and write. The smallest useful file is:
 
 ```json
 {

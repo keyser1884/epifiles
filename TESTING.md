@@ -31,7 +31,9 @@ dBase 7's whole numbers are read as its documentation says, and were tested only
 
 About 60,000 damaged files, made by changing good ones of nearly every kind at random, either opened or raised this library's own error. The exception was two `.sav` files that crashed pyreadstat.
 
-Projects were also opened in Epi Info 7.2.7.0. Its own code read copies of the 16 sample projects that come with it, and all of the roughly 187,000 answers it gave were the same as in the originals. That leaves out grids and the 15 records in related forms. A project of invented records, with a grid, a photograph, lists of answers and a related form, was looked at on screen. Epi Info also changed a record in it, and added one to an empty copy. The check code in the copies wasn't tested.
+Projects were also opened in Epi Info 7.2.7.0. Its own code read copies of the 16 sample projects that come with it, and all of the roughly 187,000 answers it gave were the same as in the originals. That leaves out grids and the 15 records in related forms. A project of invented records, with a grid, a photograph, lists of answers and a related form, was looked at on screen. Epi Info also changed a record in it, and added one to an empty copy. In copies of CDC's E. coli project, its check code worked out ages as it does in the original, and Classic Analysis gave the same risk ratio and confidence interval. The dashboard and maps weren't tried.
+
+The tests pass on Python 3.10 to 3.14, on Windows. Those for Stata, SPSS, SAS, R and pandas have only been run on 3.12.
 
 What hasn't been done is to open the results in EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves.
 

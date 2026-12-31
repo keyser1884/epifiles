@@ -4,7 +4,7 @@ Reads survey and case files from the programs listed below, and saves them in ot
 
 It has no connection with CDC, the EpiData Association, WHO or the makers of the other programs.
 
-It needs Python 3.10 or later, though so far it has only been run on 3.12. `pip install epifiles` is enough for most formats, or `pip install .` from a copy of the source. A few things need more:
+It needs Python 3.10 or later, and has been tested on Windows only. `pip install epifiles` is enough for most formats, or `pip install .` from a copy of the source. A few things need more:
 
 - `pip install "epifiles[stats]"` for Stata, SPSS and SAS
 - `pip install "epifiles[r]"` to read R files. Saving them needs nothing extra
@@ -104,7 +104,7 @@ Project("cases", [form]).save("cases.sav")
 
 ### JSON
 
-The library's own format is the only one that keeps everything the library reads: every question, limit, list of answers, related form, check code, picture in an answer, and link between records. Records marked as deleted are only kept with `deleted=True`. It's plain JSON, meant to be easy for other programs to use:
+The library's own format is the only one that keeps nearly everything the library reads: every question, limit, list of answers, related form, check code, picture in an answer, and link between records. Records marked as deleted are only kept with `deleted=True`. Tables that don't belong to a form, and who saved each record, are left out with a note. It's plain JSON, meant to be easy for other programs to use:
 
 ```json
 {
@@ -134,7 +134,7 @@ Each form needs only `name`, `fields` and `records`. [JSON.md](https://github.co
 - CSPro's text files need their dictionary: `epifiles.open("census.dat", dictionary="census.dcf")`. Its `.csdb` files have it inside.
 - Go.Data's cases, contacts and so on can be opened with the outbreak they belong to, which says what the questionnaire's questions are: `epifiles.open("cases.json", dictionary="outbreak.json")`. DHIS2's exports can be opened with the metadata, for the same reason. Without them you get the answers and the codes, but not the wording.
 - Damaged files raise `epifiles.FileError`. The exception is Stata, SPSS and SAS, which are read with [pyreadstat](https://github.com/Roche/pyreadstat): a few damaged `.sav` files crash it, and Python with it. Don't open those from people you don't trust in a program that has to stay running.
-- Everything is read into memory at once. 100,000 records of 20 questions take a few seconds in most formats, but Excel, DHIS2, Go.Data and `.edp7` files that size can need one or two gigabytes.
+- Everything is read into memory at once. 100,000 records of 20 questions take a few seconds in most formats, but saving DHIS2, Go.Data and `.edp7` files that size can need one or two gigabytes.
 - If a program uses several threads, open the file once in each. `form.problems` belongs to the form, so threads that share one overwrite each other's.
 - A CSV file is written as the answers are. Excel treats one that starts with `=` as a formula, so save as `.xlsx` if you don't know where the answers came from.
 - Epi Info 7 stores a checkbox that was never touched as unticked, so the two can't be told apart.
