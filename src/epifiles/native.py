@@ -15,6 +15,7 @@ import base64
 import binascii
 import json
 import math
+import re
 from dataclasses import fields as parts
 from datetime import date, datetime, time
 from pathlib import Path
@@ -42,9 +43,14 @@ def _pack(v, kind: str = ""):
     return str(v)
 
 
+_LOOKS = {"date": r"\d{4}-\d\d-\d\d", "time": r"\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d)?", "datetime": r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d{1,6})?)?(Z|[+-]\d\d:\d\d(:\d\d)?)?"}
+
+
 def _moment(s: str, kind: str):
-    try:
-        return _TIMES[kind].fromisoformat(s)
+    if not re.fullmatch(_LOOKS[kind], s, re.A):
+        return None
+    try:  # older Pythons don't know Z, or parts of a second that aren't three or six digits
+        return _TIMES[kind].fromisoformat(re.sub(r"\.(\d+)", lambda m: "." + m[1].ljust(6, "0"), s).replace("Z", "+00:00"))
     except ValueError:
         return None
 
@@ -91,13 +97,17 @@ def to_dict(project: Project, deleted: bool = False) -> dict:
         if form.problems:
             out["problems"] = list(form.problems)
         forms.append(out)
-    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, "forms": forms}
+    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), "forms": forms}
 
 
 def write(project: Project, path, deleted: bool = False) -> list[str]:
     text = json.dumps(to_dict(project, deleted), ensure_ascii=False, indent=1, allow_nan=False)
     # Unpaired surrogates can turn up in damaged text, and UTF-8 has no way to store them
-    Path(path).write_text(text, encoding="utf-8", errors="replace", newline="\n")
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raw = json.dumps(json.loads(text), indent=1).encode("ascii")
+    Path(path).write_bytes(raw)
     return []
 
 
@@ -111,6 +121,8 @@ def from_dict(data: dict, path="project.json") -> Project:
     try:
         project = Project(path)
         project.name, project.title, project.format = data.get("name") or path.stem, data.get("title") or "", data.get("source") or ""
+        project.programs = {str(k): str(v) for k, v in (data.get("programs") or {}).items()}
+        project.repeating_events = set(data.get("repeating_events", ()))
         for d in data["forms"]:
             fields = []
             for item in d["fields"]:

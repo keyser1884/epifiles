@@ -227,3 +227,40 @@ def test_the_least_a_json_file_can_have(tmp_path):
     (tmp_path / "a.json").write_text('{"epifiles": 1, "forms": [{"name": "cases", "fields": [{"name": "age", "type": "number"}], "records": [{"age": 34}, {}]}]}')
     form = epifiles.open(tmp_path / "a.json").forms[0]
     assert form.records() == [{"_record": 1, "age": 34}, {"_record": 2, "age": None}] and form.id_column == "_record"
+
+
+def test_files_next_to_the_one_being_saved_are_left_alone(tmp_path):
+    p = Project(tmp_path / "x", [Form("A", [Field("n", "", "number")], records=[{"n": 1}])])
+    for name, endings in (("s.csdb", (".dat", ".dcf", ".db")), ("s.sav", (".chk", ".prj", ".dbt")), ("s.rec", (".prj", ".dat")), ("s.json", (".chk", ".db"))):
+        for e in endings:
+            (tmp_path / f"s{e}").write_bytes(b"mine")
+        p.save(tmp_path / name)
+        assert all((tmp_path / f"s{e}").read_bytes() == b"mine" for e in endings)
+    assert not [f for f in tmp_path.iterdir() if f.name.startswith(".epifiles")]
+
+
+def test_a_save_that_fails_leaves_the_old_file(tmp_path, monkeypatch):
+    from epifiles import saving
+
+    p = Project(tmp_path / "x", [Form("A", [Field("n", "", "number")], records=[{"n": 1}])])
+    for name in ("s.xlsx", "s.csv", "s.dta", "s.prj", "s.rec", "s.dbf"):
+        p.save(tmp_path / name)
+    before = {f: f.read_bytes() for f in tmp_path.iterdir()}
+    monkeypatch.setattr(saving, "_general", lambda *a: 1 / 0)
+    q = Project(tmp_path / "x", [Form("A", [Field("n", "", "number")], records=[{"n": 2}])])
+    for name in ("s.xlsx", "s.csv", "s.dta", "s.prj", "s.rec", "s.dbf"):
+        with pytest.raises(ZeroDivisionError):
+            q.save(tmp_path / name)
+    assert {f: f.read_bytes() for f in tmp_path.iterdir()} == before
+
+
+def test_the_file_a_project_was_read_from_is_not_replaced(tmp_path):
+    Project(tmp_path / "x", [Form("A", [Field("n", "", "number")], records=[{"n": 1}])]).save(tmp_path / "s.prj")
+    before = (tmp_path / "s.db").read_bytes()
+    for source, target in (("s.db", "s.prj"), ("s.prj", "s.db"), ("s.prj", "s.prj")):
+        with pytest.raises(epifiles.FileError, match="was read from"):
+            epifiles.open(tmp_path / source).save(tmp_path / target)
+    assert (tmp_path / "s.db").read_bytes() == before
+    epifiles.open(tmp_path / "s.prj").save(tmp_path / "s.json")
+    p = epifiles.open(tmp_path / "s.json")
+    p.save(tmp_path / "s.json")  # its own format is for working in

@@ -80,6 +80,9 @@ class Form:
             for f in fields:
                 f.page = f.page or 1
             self.pages += [""] * (max((f.page for f in fields), default=1) - len(self.pages))
+            twice = [f.name for f in fields if f.has_answer and f.name in self.key_columns]
+            if twice:
+                raise ValueError(f"{name} already has a column called {twice[0]}, so a question can't have that name.")
             known = {*self.key_columns, *(f.name for f in fields if f.has_answer)}
             for r in records:
                 if r.keys() - known:
@@ -148,7 +151,10 @@ class Form:
 
     def to_frame(self, deleted: bool = False, labels: bool = False):
         """The records as a pandas table."""
-        import pandas as pd
+        try:
+            import pandas as pd
+        except ImportError:
+            raise FileError("Tables need pandas, which isn't installed. Install it with: pip install epifiles[pandas]") from None
 
         return pd.DataFrame(self.records(deleted, labels), columns=self._columns())
 
@@ -207,7 +213,15 @@ class Project:
                     form._grid_forms[f.name] = other
 
     def save(self, path, format: str | None = None, **more) -> list[str]:
-        """Writes the project in the format the file's name suggests. Returns a note of anything that format can't hold."""
+        """Writes the project in the format its ending says, or the one named in format, and replaces any file already there.
+
+        Returns notes on what was lost or changed. These can be given as well:
+        form: the only form to write, with any that belong to it. Some formats need this.
+        deleted: True to include records marked as deleted.
+        labels: True to write what codes mean instead of the codes. Only for CSV.
+        password: for an Epi Info data package (.edp7), which has to have one.
+        org_unit, date: for DHIS2, the ID of the place the records belong to, and the name of the question with their dates.
+        """
         from .saving import save
 
         return save(self, path, format, **more)
@@ -234,11 +248,10 @@ def safe_name(name: str) -> str:
 
 
 def write_csv(path, columns, rows) -> int:
-    with open(path, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        w.writerow(columns)
-        for r in rows:
-            w.writerow(["" if r[c] is None else r[c] for c in columns])
+    out = io.StringIO(newline="")
+    csv.writer(out, quoting=csv.QUOTE_ALL if any(";" in c for c in columns) else csv.QUOTE_MINIMAL).writerow(columns)
+    csv.writer(out).writerows(["" if r[c] is None else r[c] for c in columns] for r in rows)
+    Path(path).write_bytes(out.getvalue().encode("utf-8-sig", "replace"))
     return len(rows)
 
 
@@ -315,10 +328,13 @@ def read_table(path: Path, encoding: str | None = None, data: bytes | None = Non
     """A CSV file's headings and its rows. Columns can be separated by semicolons instead of commas."""
     text = decode(path.read_bytes() if data is None else data, encoding).lstrip("\ufeff")
     first = re.sub(r'"[^"]*"', "", text.partition("\n")[0])
+    before = csv.field_size_limit(2**31 - 1)  # answers can be longer than Python expects
     try:
         rows = [r for r in csv.reader(io.StringIO(text, newline=""), strict=True, delimiter=";" if first.count(";") > first.count(",") else ",") if r]
     except csv.Error:
         raise FileError(f"{path.name} isn't a CSV file, or it's damaged.") from None
+    finally:
+        csv.field_size_limit(before)
     if not rows:
         return [], []
     wrong = next((n for n, r in enumerate(rows, 1) if len(r) != len(rows[0])), None)

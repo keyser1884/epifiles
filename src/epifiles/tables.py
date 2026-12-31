@@ -1,6 +1,7 @@
 """Plain tables: CSV files and Excel workbooks with a row for each record and the questions' names along the top."""
 from __future__ import annotations
 
+import json
 import re
 import zipfile
 from datetime import date, datetime, time
@@ -10,7 +11,7 @@ from xml.sax.saxutils import escape, quoteattr
 from . import xlsx
 from .model import Choice, Field, FileError, Form, Project, number, read_table
 from .model import write_csv as write_rows
-from .saving import _shape, as_text, columns, one_table, without_numbering
+from .saving import _shape, as_text, columns, finite, one_table, without_numbering
 
 # Columns that only make sense with a second file
 _NEEDS_DICTIONARY = {"redcap_event_name", "redcap_repeat_instrument", "redcap_repeat_instance", "PARENT_KEY", "SubmissionDate", "_uuid", "_submission__uuid", "_submission_time"}
@@ -77,11 +78,11 @@ def read_csv(path, encoding: str | None = None) -> Project:
 def write_csv(project, path, form=None, deleted=False, labels=False):
     table = without_numbering(one_table(project, path, form, deleted), project)
     notes = []
-    images = {f.name for f in table.fields if f.type == "image"}
+    rows = table.records(True, labels)
+    images = [f.name for f in table.fields if f.has_answer and any(isinstance(r[f.name], bytes) for r in rows)]
     notes += [f"{n} in {table.name} holds pictures, which were left out." for n in images]
-    write_rows(path, [c for c in table._columns() if c not in images], table.records(True, labels))
-    if any(table.choices(f.name) for f in table.fields if f.has_answer) and not labels:
-        notes.append("CSV files hold the answers but not what the questions or codes mean.")
+    write_rows(path, [c for c in table._columns() if c not in images], rows)
+    notes.append("CSV files hold the answers but not what the questions" + ("" if labels else " or codes") + " mean.")
     return notes
 
 
@@ -117,7 +118,7 @@ def read_xlsx(path) -> Project:
 def _own(project, sheets) -> Project:
     """A workbook that write_xlsx made, which has sheets that explain the others."""
     def table(name):
-        head, *rows = sheets[name]
+        head, *rows = sheets[name] or [[]]
         return [dict(zip(head, [*r, *[None] * (len(head) - len(r))])) for r in rows]
 
     try:
@@ -127,7 +128,7 @@ def _own(project, sheets) -> Project:
             for q in (q for q in about if q["form"] == d["form"]):
                 choices = [Choice(c["value"], str(c["label"] or ""), bool(c["missing"])) for c in lists if c["form"] == d["form"] and c["name"] == q["name"]]
                 fields.append(Field(q["name"], q["question"] or "", q["type"], q["page"] or 1, bool(q["required"]), lower=q["lower"], upper=q["upper"], details={"choices": choices} if choices else {}))
-            kinds, keys = {f.name: f.type for f in fields}, (d["keys"] or "").split()
+            kinds, keys = {f.name: f.type for f in fields}, json.loads(d["keys"] or "[]")
             rows = []
             for r in table(d["sheet"]):
                 rows.append({k: v.date() if kinds.get(k) == "date" and isinstance(v, datetime) else v for k, v in r.items() if k is not None})
@@ -144,6 +145,9 @@ _START = datetime(1899, 12, 30)
 _STYLES = """<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm:ss"/></numFmts>
 <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
 <borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/><xf numFmtId="21" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"""
+
+
+_DIGITS = 10**15 - 1
 
 
 def _cell(v, style="") -> str:
@@ -166,15 +170,19 @@ def _cell(v, style="") -> str:
 
 
 def _for_excel(v):
-    """Excel has no dates before 1900."""
-    return as_text(v) if isinstance(v, date) and v.year < 1900 else v
+    """Excel has no dates before 1900, and only keeps 15 digits."""
+    if isinstance(v, float) and v - v != 0:
+        return None
+    if isinstance(v, int) and abs(v) > _DIGITS or isinstance(v, date) and v.year < 1900 or v is not None and not isinstance(v, (str, int, float, date, time)):
+        return as_text(v)
+    return v
 
 
 def write_xlsx(project, path, deleted=False):
     notes, sheets, taken = [], [], {"forms", "questions", "choices"}
     forms, about, lists = [_FORMS], [_ABOUT], [_LISTS]
     for t in project.tables_to_save(deleted):
-        name = base = re.sub(r"[\[\]:*?/\\]", "_", t.name).strip("'")[:31] or "Form"
+        name = base = re.sub(r"[\[\]:*?/\\\x00-\x1f\ud800-\udfff\ufffe\uffff]", "_", t.name).strip("'")[:31] or "Form"
         n = 1
         while name.lower() in taken:
             n += 1
@@ -183,6 +191,12 @@ def write_xlsx(project, path, deleted=False):
         cols = columns(t, notes)
         # Unlike most formats, a column here can have cells of different types
         rows = t.records(True)
+        finite(cols, t, notes, labels=True)
+        for c in cols:
+            if any(isinstance(r[c.name], int) and abs(r[c.name]) > _DIGITS for r in rows):
+                notes.append(f"{c.name} in {t.name} has numbers longer than the 15 digits Excel keeps, so those were written as text.")
+            if any(isinstance(r[c.name], (datetime, time)) and r[c.name].microsecond % 1000 for r in rows):
+                notes.append(f"{c.name} in {t.name} has times that Excel rounds to a thousandth of a second.")
         body = [[c.name for c in cols]]
         for i, r in enumerate(rows):
             body.append([_for_excel(r[c.name].replace(tzinfo=None) if isinstance(r[c.name], (datetime, time)) else r[c.name]) for c in cols])
@@ -196,8 +210,8 @@ def write_xlsx(project, path, deleted=False):
             notes.append(f"{t.name} has dates before 1900, which Excel doesn't have, so they were written as text.")
         sheets.append((name, body))
         keys = [k for k in t.key_columns if any(c.name == k for c in cols)]
-        forms.append([t.name, name, t.title, t.parent, *(k if k in keys else None for k in (t.id_column, t.parent_column)), " ".join(keys)])
-        about += [[t.name, f.name, f.prompt, f.type, f.page, f.required, f.lower, f.upper] for f in t.fields if f.type != "image"]
+        forms.append([t.name, name, t.title, t.parent, *(k if k in keys else None for k in (t.id_column, t.parent_column)), json.dumps(keys, ensure_ascii=False)])
+        about += [[t.name, f.name, f.prompt, f.type, f.page, f.required, f.lower, f.upper] for f in t.fields if not f.has_answer or any(c.name == f.name for c in cols)]
         lists += [[t.name, f.name, _for_excel(c.value), c.label, c.missing] for f in t.fields if f.has_answer for c in t.choices(f.name)]
     notes = [n for n in notes if "more than one type" not in n]
     write_workbook(path, sheets + [("Forms", forms), ("Questions", about), ("Choices", lists)])

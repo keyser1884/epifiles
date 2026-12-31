@@ -6,12 +6,12 @@ import csv
 import hashlib
 import json
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 
 from .model import Choice, FileError, Form, Project, read_table, read_xml
 from .nested import Sheet, as_json, below, gather, load, save_json, spread
-from .saving import as_text, columns
+from .saving import as_text, columns, digits, finite, mark_of, without_numbering
 
 # What the old arrangement called things
 _NEW = {
@@ -202,6 +202,9 @@ def read(path: Path, data, dictionary=None) -> Project:
     return project
 
 
+_WHOLE = ("dataSet", "completeDate")  # which belong to a whole set of values
+
+
 def _values(records: list, top: dict, meta: _Metadata) -> Form:
     """A set of data values stays as it is, one to a row, because each has its own period and place."""
     sheet = Sheet("dataValues", "Data values")
@@ -209,7 +212,7 @@ def _values(records: list, top: dict, meta: _Metadata) -> Form:
     for name in _SET:
         choices = [Choice(k, v.get("name") or k) for k, v in known.get(name, {}).items()]
         sheet.ask(name, "", "option" if choices else "yes/no" if name == "followup" else "" if name in ("created", "lastUpdated") else "text", choices)
-    usual = {k: top[k] for k in ("period", "orgUnit", "attributeOptionCombo") if isinstance(top.get(k), str)}
+    usual = {k: top[k] for k in ("period", "orgUnit", "attributeOptionCombo", *_WHOLE) if isinstance(top.get(k), str)}
     for r in records:
         row = sheet.add()
         for k, v in {**usual, **{k: v for k, v in r.items() if v not in (None, "")}}.items():
@@ -292,7 +295,9 @@ def _answer(v) -> str | None:
         return None
     if isinstance(v, datetime):
         return as_json(v)
-    return str(v).lower() if isinstance(v, bool) else as_text(v)
+    if isinstance(v, time):
+        return v.strftime("%H:%M")
+    return str(v).lower() if isinstance(v, bool) else digits(v) if isinstance(v, float) and v - v == 0 else as_text(v)
 
 
 def _nest(tables: list[Form]) -> dict:
@@ -354,9 +359,10 @@ def _as_events(project, tables: list[Form], path: Path, place: str | None, when:
     title = getattr(project, "title", "") or project.name
     found_date = False
     for t in tables:
+        t = without_numbering(t, project)
         rows = t._rows
         program, stage = _uid(project.name, t.name, "program"), _uid(project.name, t.name, "stage")
-        cols, elements = columns(t, notes, rows), []
+        cols, elements = finite(columns(t, notes, rows), t, notes), []
         for c in cols:
             uid = _uid(project.name, t.name, c.name)
             about = {"id": uid, "name": name_it(f"{t.name} {c.name}", 230, "element"), "shortName": name_it(f"{t.name} {c.name}", 50, "short"), "code": name_it(c.name, 50, "code"), "formName": (c.field.prompt or c.name)[:230], "domainType": "TRACKER", "aggregationType": "NONE", "valueType": types[c.kind]}
@@ -377,13 +383,13 @@ def _as_events(project, tables: list[Form], path: Path, place: str | None, when:
             meta["dataElements"].append(about)
             elements.append((uid, c))
         meta["programs"].append({"id": program, "name": name_it(f"{title} {t.name}", 230, "program"), "shortName": name_it(f"{title} {t.name}", 50, "program short"), "programType": "WITHOUT_REGISTRATION", "programStages": [{"id": stage}], **({"organisationUnits": [{"id": place}]} if place else {})})
-        meta["programStages"].append({"id": stage, "name": t.name[:230], "program": {"id": program}, "sortOrder": 1, "programStageDataElements": [{"id": _uid(stage, uid), "programStage": {"id": stage}, "dataElement": {"id": uid}, "compulsory": c.field.required, "sortOrder": n} for n, (uid, c) in enumerate(elements, 1)]})
+        meta["programStages"].append({"id": stage, "name": t.name[:230], "program": {"id": program}, "sortOrder": 1, "programStageDataElements": [{"id": _uid(stage, uid), "programStage": {"id": stage}, "dataElement": {"id": uid}, "compulsory": c.field.required and None not in c.values, "sortOrder": n} for n, (uid, c) in enumerate(elements, 1)]})
         dated = next((c for c in cols if when and c.name.lower() == when.lower() and c.kind in ("date", "datetime")), None)
         found_date = found_date or dated is not None
         for n in range(len(rows)):
             on = dated.values[n] if dated else None
             undated += on is None
-            events.append({"event": _uid(project.name, t.name, "event", n), "program": program, "programStage": stage, **({"orgUnit": place} if place else {}), "status": "COMPLETED", **({"occurredAt": as_text(on).replace(" ", "T")[:19]} if on else {}),
+            events.append({"event": _uid(project.name, t.name, "event", n, mark_of(rows[n])), "program": program, "programStage": stage, **({"orgUnit": place} if place else {}), "status": "COMPLETED", **({"occurredAt": as_text(on).replace(" ", "T")[:19]} if on else {}),
                            "dataValues": [{"dataElement": uid, "value": _answer(c.values[n])} for uid, c in elements if c.values[n] is not None]})
     if when and not found_date:
         raise FileError(f"{project.name} has no question called {when} whose answers are dates.")
@@ -412,21 +418,34 @@ def _write_events(path: Path, events: list[dict], notes: list[str]):
 
 def _write_values(t: Form, path: Path, kind: str) -> list[str]:
     rows = [{f.name: r[f.name] if isinstance(r[f.name], bool) else _answer(r[f.name]) for f in t.fields if r[f.name] is not None} for r in t._rows]
+    for r in rows if kind == ".json" else ():
+        if r.get("deleted") in ("true", "false"):
+            r["deleted"] = r["deleted"] == "true"
+    top = {k: rows[0][k] for k in _WHOLE if rows and k in rows[0] and all(r.get(k) == rows[0][k] for r in rows)}
+    rows = [{k: v for k, v in r.items() if k not in top} for r in rows]
     if kind == ".json":
-        save_json(path, {"dataValues": rows})
+        save_json(path, {**top, "dataValues": rows})
         return []
     if kind == ".xml":
         ET.register_namespace("", "http://dhis2.org/schema/dxf/2.0")
-        root = ET.Element("{http://dhis2.org/schema/dxf/2.0}dataValueSet")
+        root = ET.Element("{http://dhis2.org/schema/dxf/2.0}dataValueSet", top)
         for r in rows:
             ET.SubElement(root, "{http://dhis2.org/schema/dxf/2.0}dataValue", {k: _answer(v) for k, v in r.items()})
         ET.indent(root)
         ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
         return []
+    notes = []
+    gone = sum(r.get("deleted") in (True, "true") for r in rows)
+    if gone:
+        rows = [r for r in rows if r.get("deleted") not in (True, "true")]
+        notes.append(f"{gone} values are marked as deleted, which DHIS2's CSV files can't say, so they were left out.")
+    left = sorted({k for r in rows for k in r} - {*_SET[:7], "lastUpdated", "comment", "followup", "deleted"} | top.keys())
+    if left:
+        notes.append(f"DHIS2's CSV files have no column for these, so they were left out: {', '.join(left)}.")
     with open(path, "w", newline="", encoding="utf-8", errors="replace") as f:
         w = csv.writer(f, quoting=csv.QUOTE_ALL)
         w.writerow(_SET_CSV)
         for r in rows:
             r["timestamp"] = r.get("lastUpdated")
             w.writerow([_answer(r[k]) if r.get(k) is not None else "" for k in [*_SET[:7], "timestamp", "comment", "followup"]])
-    return ["DHIS2's CSV files have no column for when a value was first entered, so that was left out."] if any("created" in r for r in rows) else []
+    return notes

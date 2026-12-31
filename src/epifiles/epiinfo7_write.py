@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
-import os
 import re
 import sqlite3
 import uuid
@@ -18,7 +17,7 @@ from . import aes, datapackage
 from .epiinfo7 import TYPES
 from .epiinfo7_tables import RESERVED, ROWS, TABLES
 from .model import Field, FileError, Form
-from .saving import Column, as_text, code_text, columns, finite, parents, rename
+from .saving import Column, as_text, code_text, columns, exact, finite, limits, mark_of, only_order, parents, rename
 
 _CODES = {v: k for k, v in TYPES.items()}
 _KINDS = {"number": 5, "date": 7, "time": 8, "datetime": 9, "yes/no": 11, "text": 1, "bytes": 14}
@@ -68,7 +67,8 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
     grids = {f.related_form: t for t in tables for f in t.fields if f.type == "grid" and f.related_form}
     grids = {k: t for k, t in grids.items() if any(x.name == k for x in tables)}
     above = parents(tables)
-    names = rename([Column(t.name, None, "", [], []) for t in tables], 40, notes, "Epi Info", reserved=RESERVED)
+    taken = {t.name.upper() for t in tables if ours[id(t)]}  # Epi Info finds the forms in a package by name, so its own keep theirs
+    names = [t.name if ours[id(t)] else rename([Column(t.name, None, "", [], [])], 40, notes, "Epi Info", taken=taken, reserved=RESERVED)[0] for t in tables]
     views, keys = {}, {}
 
     def make(t: Form):
@@ -81,10 +81,10 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
             notes.append(f"{t.name}'s records don't say which record of {above[t.name]} each belongs to, so it isn't a related form in Epi Info.")
         v = views[t.name] = _View(names[tables.index(t)], t, views.get(parent))
         raw = [r.get(t.id_column) if t.id_column else n for n, r in enumerate(t._rows)]
-        v.ids = [_guid(k) or str(uuid.uuid5(_SPACE, f"{project.name}\x1f{t.name}\x1f{k}")) for k in raw]
+        v.ids = [_guid(k) or str(uuid.uuid5(_SPACE, f"{project.name}\x1f{t.name}\x1f{k}\x1f{mark_of(r)}")) for k, r in zip(raw, t._rows)]
         if len(set(v.ids)) < len(v.ids):
             v.ids = [str(uuid.uuid5(_SPACE, f"{project.name}\x1f{t.name}\x1f{n}\x1frow")) for n in range(len(raw))]
-        keys[t.name] = dict(zip(raw, v.ids))
+        keys[t.name] = dict(reversed([*zip(raw, v.ids)]))
         if t.parent_column:
             known = keys.get(parent, {})
             v.above = [known.get(r[t.parent_column]) or _guid(r[t.parent_column]) for r in t._rows]
@@ -93,6 +93,11 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
         else:
             v.above = [None] * len(t._rows)
         v.status = [0 if r.get("_status") == "deleted" or r.get("RecStatus") == 0 else 1 for r in t._rows]
+        checked = sum(r.get("_status") == "verified" for r in t._rows)
+        if checked:
+            notes.append(f"{checked} records of {t.name} were marked as verified, which Epi Info has no mark for.")
+        if t.check_code and not ours[id(t)]:
+            notes.append(f"The check code of {t.name} was left out, because it isn't in Epi Info 7's language.")
         _items(t, v, ours[id(t)], notes)
 
     for t in tables:
@@ -100,15 +105,17 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
     for name, t in grids.items():
         g = next(x for x in tables if x.name == name)
         if t.name in views:
-            v, rows = views[t.name], g._rows
+            v, known = views[t.name], keys[t.name]
+            rows = [r for r in g._rows if known.get(r[g.parent_column]) or _guid(r[g.parent_column]) in v.ids]
+            if len(rows) < len(g._rows):
+                notes.append(f"{len(g._rows) - len(rows)} rows of {name} don't belong to any record of {t.name}, so they were left out.")
             grid = _View(names[tables.index(g)], g, v, [("", [])])
-            known = keys[t.name]
             grid.above = [known.get(r[g.parent_column]) or _guid(r[g.parent_column]) for r in rows]
-            grid.ids = [str(uuid.uuid5(_SPACE, f"{project.name}\x1f{name}\x1f{n}")) for n in range(len(rows))]
+            grid.ids = [str(uuid.uuid5(_SPACE, f"{project.name}\x1f{name}\x1f{n}\x1f{mark_of(r)}")) for n, r in enumerate(rows)]
             grid.status = [1] * len(rows)
-            cols = finite(columns(Form(name, g.fields, records=[{f.name: r[f.name] for f in g.fields} for r in rows], key_columns=[]), notes), g, notes)
-            for c, n in zip(cols, rename(cols, 64, notes, "Epi Info", reserved=() if ours[id(t)] else RESERVED, form=name)):
-                grid.pages[0][1].append(_item(c, n, g, False, notes))
+            cols = exact(finite(columns(Form(name, g.fields, records=[{f.name: r[f.name] for f in g.fields} for r in rows], key_columns=[]), notes), g, notes), g, notes, "Epi Info")
+            for c, n in zip(cols, rename(cols, 64, notes, "Epi Info", plain=False, reserved=_SYSTEM if ours[id(t)] else RESERVED, form=name)):
+                grid.pages[0][1].append(_item(c, n, g, False, notes, True))
             for _, items in v.pages:
                 for i in items:
                     if i.field.type == "grid" and i.field.related_form == name:
@@ -118,13 +125,14 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
 
 def _items(t: Form, v: _View, ours: bool, notes: list[str]):
     system = {t.id_column, t.parent_column, "RecStatus", "_status", "UniqueKey"}
-    ids = [r.get(t.id_column) for r in t._rows] if t.id_column else []
-    if any(isinstance(k, str) and not _guid(k) for k in ids):
-        system.discard(t.id_column)  # IDs that mean something become a question, as Epi Info's own have to be GUIDs
+    for column in (t.id_column, *([] if v.parent else [t.parent_column])):
+        if column and not only_order(t, column) and any(r[column] is not None and not _guid(r[column]) for r in t._rows):
+            system.discard(column)  # IDs that mean something become a question, as Epi Info's own have to be GUIDs
     t.key_columns = [k for k in t.key_columns if k not in system]
-    cols = {c.name: c for c in finite(columns(t, notes, pictures=True), t, notes)}
+    cols = {c.name: c for c in exact(finite(columns(t, notes, pictures=True), t, notes), t, notes, "Epi Info")}
+    limits(list(cols.values()), t, notes, "Epi Info")
     kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or Column(f.name, f, "none", [], []) for f in t.fields if f.name in cols or not f.has_answer]
-    names = rename(kept, 64, notes, "Epi Info", taken=set() if ours else {"PAGE"}, reserved=() if ours else RESERVED, form=t.name)
+    names = rename(kept, 64, notes, "Epi Info", taken=set() if ours else {"PAGE"}, plain=False, reserved=_SYSTEM if ours else RESERVED, form=t.name)
     now = {c.name: name for c, name in zip(kept, names)}
     pages: dict[int, list[_Item]] = {n: [] for n in range(1, len(t.pages) + 1)}
     for c, name in zip(kept, names):
@@ -139,7 +147,7 @@ def _items(t: Form, v: _View, ours: bool, notes: list[str]):
             v.pages.append((title if start == 0 else f"{title[:55]} {start // _PER_PAGE + 1}", items[start : start + (len(items) if placed else _PER_PAGE)]))
 
 
-def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str]) -> _Item:
+def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str], in_grid: bool = False) -> _Item:
     f = c.field
     i = _Item(name, 2, f, c.values)
     if c.kind == "none":
@@ -153,6 +161,10 @@ def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str]) -> _Item:
         texts = [code_text(x.value) for x in c.choices]
         labels = [x.label or s for x, s in zip(c.choices, texts)]
         i.values = [None if x is None else code_text(x) for x in c.values]
+        extra = [x for x in dict.fromkeys(i.values) if x is not None and x not in texts]
+        if extra:  # Epi Info would empty these the next time the record was saved
+            notes.append(f"{c.name} in {t.name} has answers that weren't in its list, so they were added to it: {', '.join(extra[:5])}{'…' if len(extra) > 5 else ''}.")
+            texts, labels = texts + extra, labels + extra
         plain = all(a == b for a, b in zip(texts, labels))
         if plain or code in (17, 18):
             i.code, i.choices = 17, texts
@@ -165,7 +177,10 @@ def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str]) -> _Item:
             notes.append(f"{c.name} in {t.name} filled in other questions, which it doesn't do in the copy.")
         return i
     long = c.kind == "text" and (f.type == "multiline" or any(isinstance(x, str) and (len(x) > 255 or "\n" in x) for x in c.values))
-    if long and not (ours and fits):
+    if long and in_grid:
+        i.code = 1
+        notes.append(f"{c.name} in {t.name} has answers longer than Epi Info shows in a grid. They're all there, but changing one in Epi Info may cut it short.")
+    elif long and not (ours and fits):
         i.code = 4
     elif fits and code not in (15, 16, 17, 18, 19, 20, 21, 27):
         i.code = code
@@ -193,7 +208,8 @@ def _stored(i: _Item, v):
     return re.sub(r"[\ud800-\udfff]", "\ufffd", as_text(v))
 
 
-_COLUMN = {5: "double", 12: "INTEGER", 10: "INTEGER", 11: "INTEGER", 7: "TEXT", 8: "TEXT", 9: "TEXT", 4: "TEXT", 14: "BLOB"}
+_COLUMN = {5: "double", 12: "INTEGER", 10: "yesno", 11: "INTEGER", 7: "TEXT", 8: "TEXT", 9: "TEXT", 4: "TEXT", 14: "BLOB"}
+_SYSTEM = {"GLOBALRECORDID", "RECSTATUS", "FKEY", "UNIQUEKEY", "UNIQUEROWID"}
 _quote = lambda s: "[" + s.replace("]", "]]") + "]"  # noqa: E731
 
 
@@ -201,24 +217,18 @@ def write_epiinfo7(project, path, deleted: bool = False) -> list[str]:
     path, notes = Path(path), []
     views = _prepare(project, deleted, notes)
     db, prj = path.with_suffix(".db"), path.with_suffix(".prj")
-    draft = db.with_name(db.name + ".part")
-    draft.unlink(missing_ok=True)
     now = datetime.now()
     made = str(uuid.uuid4())
-    try:
-        with closing(sqlite3.connect(draft)) as c:
-            for ddl in TABLES:
-                c.execute(ddl)
-            for table, rows in ROWS.items():
-                c.executemany(f"insert into {table} values ({','.join('?' * len(rows[0]))})", rows)
-            c.execute("insert into metaDbInfo values (?,?,?,?,?)", (made, "", path.stem[:64], "7.2.6.0", 0))
-            for name, text in getattr(project, "programs", {}).items():
-                c.execute("insert into metaPrograms (Name, Content, Comment, DateCreated, DateModified, Author) values (?,?,?,?,?,?)", (name, text, "", now.isoformat(" ", "seconds"), now.isoformat(" ", "seconds"), ""))
-            _Writer(c, views).run()
-            c.commit()
-        os.replace(draft, db)
-    finally:
-        draft.unlink(missing_ok=True)
+    with closing(sqlite3.connect(db)) as c:
+        for ddl in TABLES:
+            c.execute(ddl)
+        for table, rows in ROWS.items():
+            c.executemany(f"insert into {table} values ({','.join('?' * len(rows[0]))})", rows)
+        c.execute("insert into metaDbInfo values (?,?,?,?,?)", (made, "", path.stem[:64], "7.2.6.0", 0))
+        for name, text in getattr(project, "programs", {}).items():
+            c.execute("insert into metaPrograms (Name, Content, Comment, DateCreated, DateModified, Author) values (?,?,?,?,?,?)", (name, text, "", now.isoformat(" ", "seconds"), now.isoformat(" ", "seconds"), ""))
+        _Writer(c, views).run()
+        c.commit()
     driver = "Epi.Data.SQLite.SQLiteDBFactory, Epi.Data.SQLite"
     where = _seal(f"Provider=Epi.Data.SQLite.1.0.0.0;Data Source={db.name}")
     if prj.exists():  # one that Epi Info made has a string that every copy of it can read, so that's kept
@@ -248,13 +258,13 @@ class _Writer:
         page_ids, ids, field_ids, waiting = {}, {}, {}, []
         n = 0
         for v in self.views:
-            while v.name.lower() in self.tables or any(f"{v.name}{n + k}".lower() in self.tables for k in range(1, len(v.pages) + 1)):
+            made = lambda: [v.name.lower(), *(f"{v.name}{n + k}".lower() for k in range(1, len(v.pages) + 1)), *(f"{v.name}{n + k}{i.name}".lower() for k, (_, items) in enumerate(v.pages, 1) for i in items if i.grid)]  # noqa: E731
+            while any(x in self.tables for x in made()):
                 v.name += "_"  # a form called Visit1 would have the same table as the first page of one called Visit
             for k in range(1, len(v.pages) + 1):
                 page_ids[id(v), k] = n + k
-                self.tables.add(f"{v.name}{n + k}".lower())
+            self.tables.update(made())
             n += len(v.pages)
-            self.tables.add(v.name.lower())
             ours = any("FieldTypeId" in f.details for f in v.form.fields)
             ids[id(v)] = self.insert("metaViews", Name=v.name, IsRelatedView=int(v.parent is not None), CheckCode=v.form.check_code if ours else "", CheckCodeBefore="", CheckCodeAfter="", RecordCheckCodeBefore="", RecordCheckCodeAfter="", CheckCodeVariableDefinitions="", Width=780, Height=1016, Orientation="Portrait", LabelAlign="Vertical" if ours else "Horizontal")
         for v in self.views:
@@ -308,6 +318,8 @@ class _Writer:
             out.update(Lower="", Upper="")
         if i.code == 21:
             out.update(List=",".join(i.members), BackgroundColor=-1)
+        if i.code == 14:
+            out["ShouldRetainImageSize"] = 0
         if i.code in (1, 3, 4):
             out.update(MaxLength=0, IsEncrypted=0)
         if i.code == 5:
@@ -337,9 +349,8 @@ class _Writer:
     def grid(self, i: _Item, made: int, table: str):
         g = i.grid
         items = g.pages[0][1]
-        self.tables.add(table.lower())
-        for n, (name, code) in enumerate([("UniqueRowId", 25), ("RECSTATUS", 22), ("GlobalRecordId", 26), ("FKEY", 24), *((x.name, x.code) for x in items)]):
-            self.insert("metaGridColumns", Name=name, Position=n, Text=next((x.field.prompt or name for x in items if x.name == name), name)[:64], ShouldRepeatLast=0, IsRequired=0, IsReadOnly=0, Width=100, FieldId=made, FieldTypeId=code)
+        for n, (name, code) in enumerate([("UniqueRowId", 28), ("RECSTATUS", 22), ("GlobalRecordId", 26), ("FKEY", 24), *((x.name, x.code) for x in items)]):
+            self.insert("metaGridColumns", Name=name, Position=n, Text=next((x.field.prompt or name for x in items if x.name == name), name)[:64], ShouldRepeatLast=0, IsRequired=0, IsReadOnly=0, Width=100, Size=255 if code == 1 else 0, FieldId=made, FieldTypeId=code)
         self.c.execute(f"create table {_quote(table)} (UniqueKey INTEGER primary key not null, UniqueRowId TEXT(255), GlobalRecordId TEXT(255), RECSTATUS smallint not null default 1, FKEY TEXT(255)" + "".join(f", {_quote(x.name)} {_COLUMN.get(x.code, 'text(255)')}" for x in items) + ")")
         self.c.executemany(f"insert into {_quote(table)} values (?,?,?,1,?{',?' * len(items)})", [(n + 1, key, key, g.above[n], *(_stored(x, x.values[n]) for x in items)) for n, key in enumerate(g.ids)])
 

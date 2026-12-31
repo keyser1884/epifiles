@@ -6,7 +6,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from .model import Choice, Field, FileError, Project
-from .saving import columns, one_table, rename, without_numbering
+from .saving import columns, exact, finite, one_table, rename, without_numbering
 from .tables import headings, make_form
 
 _READERS = {".dta": ("read_dta", "Stata"), ".sav": ("read_sav", "SPSS"), ".zsav": ("read_sav", "SPSS"), ".por": ("read_por", "SPSS"), ".sas7bdat": ("read_sas7bdat", "SAS"), ".xpt": ("read_xport", "SAS")}
@@ -87,8 +87,33 @@ def _coded(c, notes, program):
         notes.append(f"Stata can only say what whole numbers mean, so what {c.name}'s other codes mean was left out.")
         c.choices = [x for x in c.choices if isinstance(x.value, int)]
     if c.kind == "yes/no":
-        c.kind, c.values, c.choices = "number", [None if v is None else int(v) for v in c.values], [Choice(0, "No"), Choice(1, "Yes")]
+        c.kind, c.values, c.choices = "number", [None if v is None else int(v) for v in c.values], [Choice(n, next((x.label for x in c.choices if x.value in (bool(n), str(bool(n)).lower())), usual)) for n, usual in ((0, "No"), (1, "Yes"))]
     return c
+
+
+# Words that can't be the name of a question
+_RESERVED = {"Stata": {"BYTE", "DOUBLE", "FLOAT", "IF", "IN", "INT", "LONG", "STRL", "USING", "WITH", *(f"STR{n}" for n in range(1, 2046))}, "SPSS": {"ALL", "AND", "BY", "EQ", "GE", "GT", "LE", "LT", "NE", "NOT", "OR", "TO", "WITH"}, "SAS": set()}
+_MOST = 32_767  # bytes in one answer
+
+
+def _cut(s: str, most: int) -> str:
+    return s.encode("utf-8", "replace")[:most].decode("utf-8", "ignore")
+
+
+def _shorten(cols, table, notes, program):
+    for c in cols:
+        long = sum(isinstance(v, str) and len(v.encode("utf-8", "replace")) > _MOST for v in c.values)
+        if long:
+            notes.append(f"{long} answers to {c.name} in {table.name} are longer than {program}'s limit of 32,767 bytes, and were cut short.")
+            c.values = [_cut(v, _MOST) if isinstance(v, str) else v for v in c.values]
+
+
+def _finish(write, *given, **more):
+    """Runs one of pyreadstat's writers, whose errors are its own kind."""
+    try:
+        write(*given, **more)
+    except (_library().ReadstatError, OverflowError, UnicodeError) as e:
+        raise FileError(f"The program's format can't hold this project: {e}") from None
 
 
 def _write(project, path, form, deleted, program, limit):
@@ -97,22 +122,19 @@ def _write(project, path, form, deleted, program, limit):
 
     notes = []
     table = without_numbering(one_table(project, path, form, deleted), project)
-    cols = [_coded(c, notes, program) for c in columns(table, notes)]
+    cols = [_coded(c, notes, program) for c in exact(finite(columns(table, notes), table, notes, labels=program != "SAS"), table, notes, program)]
     if not cols:
         raise FileError(f"{table.name} has no columns to write.")
-    names = rename(cols, limit, notes, program, plain=program != "SPSS")
+    names = rename(cols, limit, notes, program, plain=program != "SPSS", reserved=_RESERVED[program])
+    if program != "Stata":
+        _shorten(cols, table, notes, program)
     data = {}
     for name, c in zip(names, cols):
         if c.kind != "text" and not any(v is not None for v in c.values):
             data[name] = pd.Series([None] * len(c.values), dtype="float64")
         elif c.kind == "number" and not any(isinstance(v, str) for v in c.values):
             whole = all(v is None or isinstance(v, int) for v in c.values)
-            if any(isinstance(v, int) and abs(v) > 2**53 for v in c.values):
-                notes.append(f"{c.name} has numbers too long for {program}, so it was written as text.")
-                data[name] = pd.Series(["" if v is None else str(v) for v in c.values], dtype=object)
-                c.choices = []
-            else:
-                data[name] = pd.Series([None if v is None else v for v in c.values], dtype="Int64" if whole else "float64")
+            data[name] = pd.Series([None if v is None else v for v in c.values], dtype="Int64" if whole else "float64")
         elif c.kind == "text":
             data[name] = pd.Series(["" if v is None else v for v in c.values], dtype=object)
         else:
@@ -132,7 +154,14 @@ def write_stata(project, path, form=None, deleted=False):
             notes.append(f"{cols[i].name}'s question is longer than Stata's limit of 80 characters, and was cut short.")
             labels[i] = said[:80]
     formats = {n: {"date": "%td", "datetime": "%tc", "time": "%tcHH:MM:SS"}[c.kind] for n, c in zip(names, cols) if c.kind in ("date", "datetime", "time")}
-    _library().write_dta(frame, str(path), file_label=(table.title or "")[:80], column_labels=labels, variable_value_labels=_labels(cols, names), variable_format=formats)
+    for c in cols:
+        far = [x for x in c.choices if isinstance(x.value, int) and not -(2**31) < x.value < 2**31 - 27]
+        if far:
+            notes.append(f"Stata can't say what codes as big as {far[0].value} mean, so what {c.name}'s mean was left out.")
+            c.choices = [x for x in c.choices if x not in far]
+    if any(x.missing for c in cols for x in c.choices):
+        notes.append("Some codes stand for a missing answer. They're ordinary answers in Stata.")
+    _finish(_library().write_dta, frame, str(path), file_label=(table.title or "")[:80], column_labels=labels, variable_value_labels=_labels(cols, names), variable_format=formats)
     return notes
 
 
@@ -143,8 +172,21 @@ def write_spss(project, path, form=None, deleted=False):
         if len(g) > 3:
             notes.append(f"{n} has more than three codes for missing answers, and SPSS only allows three.")
             gaps[n] = g[:3]
+    for n, g in list(gaps.items()):
+        if any(isinstance(x, str) and len(x.encode()) > 8 for x in g):
+            notes.append(f"{n} has codes for missing answers that are longer than the 8 characters SPSS allows, so they're ordinary answers.")
+            gaps[n] = []
+    for c in cols:
+        if any(isinstance(x.value, str) and len(x.value.encode()) > 120 for x in c.choices):
+            notes.append(f"{c.name} has codes too long for SPSS to say what they mean, so that was left out.")
+            c.choices = []
+    cut = [c.name for c, x in zip(cols, labels) if len((x or "").encode()) > 255 or any(len((y.label or "").encode()) > 120 for y in c.choices)]
+    if cut:
+        notes.append(f"SPSS allows 255 bytes for a question and 120 for what an answer means. These were cut short: {', '.join(cut)}.")
+        for c in cols:
+            c.choices = [Choice(y.value, _cut(y.label or "", 120), y.missing) for y in c.choices]
     formats = {n: {"date": "DATE11", "datetime": "DATETIME20", "time": "TIME8"}[c.kind] for n, c in zip(names, cols) if c.kind in ("date", "datetime", "time") and frame[n].isna().all()}
-    _library().write_sav(frame, str(path), file_label=(table.title or "")[:64], column_labels=[(x or "")[:255] or None for x in labels], variable_value_labels=_labels(cols, names), missing_ranges={n: g for n, g in gaps.items() if g}, variable_format=formats,
+    _finish(_library().write_sav, frame, str(path), file_label=(table.title or "")[:64], column_labels=[_cut(x or "", 255) or None for x in labels], variable_value_labels=_labels(cols, names), missing_ranges={n: g for n, g in gaps.items() if g}, variable_format=formats,
                          compress=Path(path).suffix.lower() == ".zsav")
     return notes
 
@@ -158,5 +200,5 @@ def write_sas(project, path, form=None, deleted=False):
     if version == 8:
         notes.append("The names or answers are too long for the original SAS transport format, so this is version 8. In SAS, open it with the %XPT2LOC macro.")
     formats = {n: {"date": "DATE9.", "datetime": "DATETIME20.", "time": "TIME8."}[c.kind] for n, c in zip(names, cols) if c.kind in ("date", "datetime", "time")}
-    _library().write_xport(frame, str(path), file_label=(table.title or "")[:40], column_labels=[(x or "")[:255] or None for x in labels], table_name=rename([type("Name", (), {"name": table.name, "choices": []})()], 32, [], "SAS")[0], file_format_version=version, variable_format=formats)
+    _finish(_library().write_xport, frame, str(path), file_label=(table.title or "")[:40], column_labels=[_cut(x or "", 255) or None for x in labels], table_name=rename([type("Name", (), {"name": table.name, "choices": []})()], 32, [], "SAS")[0], file_format_version=version, variable_format=formats)
     return notes

@@ -6,10 +6,11 @@ question. Then come the records: all the answers run together, cut into lines of
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from pathlib import Path
 
 from .model import Choice, Field, FileError, Form, Project, clock, day, decode, number
-from .saving import Column, as_text, code_text, columns, digits, finite, one_table, rename, without_numbering
+from .saving import Column, as_text, code_text, columns, digits, finite, limits, one_table, rename, without_numbering
 
 LINE = 78
 TYPES = {0: "number", 1: "text", 2: "date", 3: "uppercase", 4: "checkbox", 5: "yes/no", 6: "number", 7: "phone", 8: "time", 9: "phone", 10: "date", 11: "date", 12: "number", 13: "text", 14: "text",
@@ -246,10 +247,11 @@ def write_rec(project, path, form: str | None = None, deleted: bool = False) -> 
     if "_status" in t.key_columns:
         t.key_columns = [k for k in t.key_columns if k != "_status" and (k != "_record" or any(x.parent == t.name for x in project.forms))]
     cols = finite(columns(t, notes), t, notes)
+    limits(cols, t, notes, "a .rec file")
     by_name = {c.name: c for c in cols}
     kept = [by_name.get(f.name) or Column(f.name, f, "label", [], []) for f in [c.field for c in cols if c.name in t.key_columns] + t.fields if f.name in by_name or f.type in ("label", "group") and f.prompt]
     names = rename(kept, 10, notes, "Epi Info 6 and EpiData")
-    lines, checks, sets, texts, lost = [], [], [], [], set()
+    lines, checks, sets, texts, lost, cut = [], [], [], [], set(), []
 
     def plain(s: str, what: str) -> str:
         out = re.sub(r"\r\n|[\x00-\x1f]", " ", s).encode("cp1252", "replace").decode("cp1252")
@@ -260,7 +262,10 @@ def write_rec(project, path, form: str | None = None, deleted: bool = False) -> 
     for y, (c, name) in enumerate(zip(kept, names), 1):
         code, width, said = _layout(c, t, plain, notes)
         prompt = " ".join(plain(c.field.prompt or "", c.name).split())
-        label = f"{name:<10} {prompt}"[:_WIDEST] if width else prompt[:_WIDEST]
+        label = f"{name:<10} {prompt}" if width else prompt
+        if len(label) > _WIDEST:
+            label = label[:_WIDEST]
+            cut.append(name)
         lines.append(f"{'#' if code in (0, 6) or code > 100 else '_' if width else ' '}{name:<10} {1:>4}{y:>4}{30:>4}{len(label) + 2:>4}{y:>4}{code:>4}{width:>4}{112:>4} {label}")
         if not width:
             continue
@@ -297,6 +302,10 @@ def write_rec(project, path, form: str | None = None, deleted: bool = False) -> 
         out += [*(p + "!" for p in parts[:-1]), parts[-1] + mark]
     if lost - {"title"}:
         notes.append(f"These have line breaks or letters that a .rec file can't hold, which were replaced: {', '.join(sorted(lost - {'title'}))}.")
+    if cut:
+        notes.append(f"The wording of these is longer than the {_WIDEST} characters a .rec file allows, and was cut short: {', '.join(cut)}.")
+    if any('"' in code_text(x.value) + (x.label or "") for c in kept for x in c.choices):
+        notes.append("Double quotes in lists of answers are single ones now, because a .chk file can't hold them.")
     path.write_bytes("".join(line + "\r\n" for line in out).encode("cp1252", "replace"))
     check = path.with_suffix(".chk")
     if sets or checks or check.exists():
@@ -322,7 +331,7 @@ def _layout(c: Column, form: Form, plain, notes: list[str]) -> tuple[int, int, l
                 notes.append(f"{c.name} in {form.name} was rounded to {room} decimal places, because a number can only have 18 characters in a .rec file.")
             if room or any(isinstance(v, float) for v in c.values):
                 room = max(room, 1) if whole < 17 else room
-                said = [f"{v:.{room}f}" if v is not None else "" for v in c.values]
+                said = [f"{Decimal(repr(v)):.{room}f}" if v is not None else "" for v in c.values]
             width = max([len(s) for s in said] + [len(code_text(x.value)) for x in c.choices if isinstance(x.value, (int, float))] + [1])
             return 100 + room if room else 0 if width <= 4 else 6, width, said
     elif c.kind == "date":

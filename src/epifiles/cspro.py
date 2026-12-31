@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .cspro_words import RESERVED
 from .model import Choice, Field, FileError, Form, PasswordError, Project, day, decode
-from .saving import Column, as_text, columns, rename
+from .saving import Column, as_text, columns, one_family, only_order, rename
 
 _NEWLINE = "\u2424"  # stands for a new line inside an answer
 _HOUSEKEEPING = {"_record", "_parent", "_id", "_status"}
@@ -647,7 +647,7 @@ class _Item:
         if v is None:
             return " " * self.length
         if not self.numeric:
-            s = v.replace("\r\n", "\n").replace("\n", _NEWLINE)
+            s = re.sub("\r\n?|\n", _NEWLINE, v)
             if _width(s) > self.length:
                 if not cut:
                     return None
@@ -713,21 +713,13 @@ def _items(form: Form, rows: list[dict], notes: list[str], leave_out: set) -> li
     return out
 
 
-def _tree(project, form: str | None, deleted: bool, name: str) -> tuple[list[Form], Form | None]:
+def _tree(project, form: str | None, deleted: bool, path: Path, notes: list[str]) -> tuple[list[Form], Form | None]:
     """The forms to write, one list entry for each level, with the notes interviewers wrote apart."""
     tables = project.tables_to_save(deleted)
     written = next((t for t in tables if t.name == _NOTES), None)
     tables = [t for t in tables if t is not written]
-    if form is not None:
-        main = next((t for t in tables if t.name.lower() == form.lower()), None)
-        if main is None:
-            raise FileError(f"{project.name} has no form called {form}.")
-    else:
-        mains = [t for t in tables if t.parent is None]
-        if len(mains) != 1:
-            raise FileError(f"{name} can hold one form and the ones that belong to it, and {project.name} has {len(mains)}. Say which one to write: {', '.join(t.name for t in mains)}.")
-        main = mains[0]
-    levels = []
+    tables = one_family(project, path, form, tables, notes)
+    main, levels = tables[0], []
     while main is not None:
         below = [t for t in tables if t.parent == main.name and t is not main]
         deeper = [t for t in below if any(x.parent == t.name for x in tables) or any((f.details.get("cspro") or {}).get("id") for f in t.fields)]
@@ -744,7 +736,7 @@ class _Named:
 
 
 def _build(project, path: Path, form: str | None, deleted: bool, notes: list[str]):
-    tree, written = _tree(project, form, deleted, path.name)
+    tree, written = _tree(project, form, deleted, path, notes)
     ours = project.format == "CSPro"
     levels, taken, longest = [], set(), 255 if ours else 32  # CSPro 7 allows longer names, but earlier ones didn't
     title = getattr(project, "title", "") or project.name
@@ -754,9 +746,7 @@ def _build(project, path: Path, form: str | None, deleted: bool, notes: list[str
         level = _Level(main)
         rows = main._rows
         level.rows = rows
-        out = set(_HOUSEKEEPING) if ours else {"_record", main.parent_column if n else None}
-        if not ours and main.id_column and main.id_column != "_record" and n:
-            out.discard(main.id_column)
+        out = set(_HOUSEKEEPING) if ours else {main.parent_column if n else None} | ({main.id_column or "_record"} if only_order(main, main.id_column or "_record") else set())
         items = _items(main, rows, notes, out)
         level.ids = [i for i in items if i.old.get("id")]
         level.name = _names([_Named(main.name if ours else f"{main.name}_LEVEL")], longest, [], taken)[0]
@@ -783,7 +773,7 @@ def _build(project, path: Path, form: str | None, deleted: bool, notes: list[str
         for t in several:
             r = next((f.details["cspro"]["record"] for f in t.fields if "cspro" in f.details), {}) if ours else {}
             most = max([1, *Counter(x[t.parent_column] for x in t._rows).values()])
-            items = _items(t, t._rows, notes, set(_HOUSEKEEPING) if ours else {"_record", t.parent_column})
+            items = _items(t, t._rows, notes, set(_HOUSEKEEPING) if ours else {t.parent_column} | ({t.id_column} if only_order(t, t.id_column) else set()))
             if not items:
                 notes.append(f"{t.name} has no questions CSPro can hold, so it was left out.")
                 continue
@@ -983,7 +973,7 @@ def write(project, path, form=None, deleted=False) -> list[str]:
             own = level.rows[k].get(level.form.id_column)
             before = len(lines)
             for r in level.records:
-                rows = repeated[id(r)].get(own, ()) if id(r) in repeated else (k,)
+                rows = repeated[id(r)].pop(own, ()) if id(r) in repeated else (k,)
                 for j in rows:
                     answers = "".join(ts[j] for i in r.items if not i.parent for ts in i.texts)
                     if answers.strip() or id(r) in repeated:
@@ -1075,7 +1065,7 @@ def _write_database(project, path: Path, form, deleted) -> list[str]:
                 db.execute(into[name], [last[name], above[n], *([occ[n]] if n else []), *answers(levels[n].ids, j)])
                 own = levels[n].rows[j].get(levels[n].form.id_column)
                 for r in levels[n].records:
-                    rows = repeated[id(r)].get(own, ()) if id(r) in repeated else (j,)
+                    rows = repeated[id(r)].pop(own, ()) if id(r) in repeated else (j,)
                     for o, x in enumerate(rows, 1):
                         a = answers(r.items, x)
                         if id(r) in repeated or any(v is not None and str(v).strip() for v in a):

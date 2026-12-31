@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import struct
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 from .model import Field, FileError, Project, decode, number
-from .saving import as_text, columns, one_table, rename, without_numbering
+from .saving import as_text, columns, digits, finite, one_table, rename, without_numbering
 from .tables import headings, make_form
 
 _KINDS = {"C": "text", "N": "number", "F": "number", "D": "date", "L": "yes/no", "M": "multiline", "I": "number", "B": "number", "Y": "number", "T": "datetime", "@": "datetime", "+": "number", "O": "number", "V": "text", "W": "text"}
@@ -118,7 +119,8 @@ class _Memo:
     def __init__(self, path, version, encoding):
         self.encoding, self.notes = encoding, []
         found = {p.suffix.lower(): p for p in path.parent.iterdir() if p.stem.lower() == path.stem.lower()}
-        file = found.get(".fpt") or found.get(".dbt")
+        first, second = (".dbt", ".fpt") if version in (0x83, 0x8B, 0xCB, 0x7B) else (".fpt", ".dbt")
+        file = found.get(first) or found.get(second)
         self.data = file.read_bytes() if file else None
         self.kind = "fox" if file and file.suffix.lower() == ".fpt" else "4" if version in (0x8B, 0xCB, 0x63, 0x43, 4, 0x8C) else "3"
         self.block = 512
@@ -143,27 +145,27 @@ class _Memo:
 def write(project, path, form=None, deleted=False):
     notes = []
     table = without_numbering(one_table(project, path, form, deleted), project)
-    cols = columns(table, notes)
+    cols = finite(columns(table, notes), table, notes)
     names = rename(cols, 10, notes, "dBase", upper=True)
     if not cols or len(cols) > 255:
         raise FileError(f"{table.name} has {len(cols)} columns, and a dBase file can have from 1 to 255.")
     if any(c.choices for c in cols):
         notes.append("dBase files hold the answers but not what the questions or codes mean.")
-    shape, made, memos = [], [], [b"\0" * 512]
+    shape, made, memos, used = [], [], [b"\0" * 512], 1
     for c in cols:
         kind, decimals = {"number": "N", "date": "D", "yes/no": "L"}.get(c.kind, "C"), 0
         values = c.values
         if kind == "N":
-            whole = all(v is None or float(v).is_integer() for v in values)
-            texts = [None if v is None else str(int(v)) if whole else repr(float(v)) for v in values]
+            whole = all(v is None or isinstance(v, int) or v.is_integer() for v in values)
+            texts = [None if v is None else str(int(v)) if whole or isinstance(v, int) else repr(v) for v in values]
             if not whole and any(t and "e" in t for t in texts):
-                texts = [None if v is None else f"{v:.15f}".rstrip("0") for v in values]
+                texts = [None if v is None else digits(v) for v in values]
             decimals = 0 if whole else max(len(t.partition(".")[2]) for t in texts if t)
             decimals = min(decimals, 15)
-            cells = [b"" if t is None else (t if whole else f"{float(v):.{decimals}f}").encode() for t, v in zip(texts, values)]
+            cells = [b"" if t is None else (t if whole else f"{Decimal(repr(v)):.{decimals}f}").encode() for t, v in zip(texts, values)]
             width = max([1, *map(len, cells)])
-            if width > 20:
-                notes.append(f"{c.name} has numbers too long for dBase, so it was written as text.")
+            if width > 20 or any(v is not None and number(x.decode()) != v for v, x in zip(values, cells)):
+                notes.append(f"{c.name} has numbers too long or too small for dBase, so it was written as text.")
                 kind, decimals, values = "C", 0, [None if v is None else str(v) for v in values]
             else:
                 cells = [x.rjust(width) for x in cells]
@@ -177,10 +179,11 @@ def write(project, path, form=None, deleted=False):
             if width > 254 or any(b"\n" in x for x in cells):
                 kind, width, places = "M", 10, []
                 for x in cells:
-                    places.append(b"%10d" % (sum(map(len, memos)) // 512) if x else b" " * 10)
+                    places.append(b"%10d" % used if x else b" " * 10)
                     if x:
                         x = x.replace(b"\x1a", b" ") + b"\x1a\x1a"
                         memos.append(x + b"\0" * (-len(x) % 512))
+                        used += len(memos[-1]) // 512
                 cells = places
             else:
                 cells = [x.ljust(width) for x in cells]
@@ -198,6 +201,8 @@ def write(project, path, form=None, deleted=False):
     for i in range(count):
         out += b" " + b"".join(cells[i] for cells in made)
     path = Path(path)
+    path.with_suffix(".fpt").unlink(missing_ok=True)  # what the file being replaced had
+    path.with_suffix(".dbt").unlink(missing_ok=True)
     path.write_bytes(out + b"\x1a")
     path.with_suffix(".cpg").write_text("UTF-8", "ascii")
     if len(memos) > 1:

@@ -1,6 +1,7 @@
 """Reads the files epidemiologists keep surveys and case records in. Open anything with epifiles.open(path)."""
 from __future__ import annotations
 
+import codecs
 from pathlib import Path
 
 from . import cspro, datapackage, dbase, dhis2, epidata, epiinfo3, epiinfo7, godata, native, nested, odk, rdata, rec, redcap, stats, tables
@@ -22,6 +23,13 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
     reference data or a language, or a list of those files.
     """
     path = Path(path)
+    if path.is_dir():
+        raise FileError(f"{path} is a folder. Give one of the files in it.")
+    if encoding is not None:
+        try:
+            codecs.lookup(encoding)
+        except LookupError:
+            raise FileError(f"There's no encoding called {encoding}. Common ones are utf-8, cp1252 and cp850.") from None
     if not path.is_file():
         raise FileNotFoundError(f"There's no file at {path}.")
     kind = path.suffix.lower()

@@ -618,13 +618,9 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
 
     path, notes = Path(path), []
     tables = project.tables_to_save(deleted)
-    family = saving.one_family(project, path, form, tables)
+    family = saving.one_family(project, path, form, tables, notes)
     top, above = family[0], saving.parents(tables)
-    lost = [t.name for t in family[1:] if not t.parent_column]
-    if lost:
-        notes.append(f"These don't say which record of {top.name} each of theirs belongs to, so they were left out: {', '.join(lost)}.")
-        family = [t for t in family if t.name not in lost and above[t.name] not in lost]
-    names = dict(zip((t.name for t in family), saving.rename([saving.Column(t.name, None, "", [], []) for t in family], 64, notes, "ODK", reserved={"META"})))
+    names = dict(zip((t.name for t in family), saving.rename([saving.Column(t.name, None, "", [], []) for t in family], 64, notes, "ODK", reserved={"META", "DATA"})))
     survey, lists = {t.name: [] for t in family}, [["list_name", "name", "label"]]
     answers, below, grouped, missing, truth = {}, {}, False, False, False
     for n, t in enumerate(family):
@@ -646,7 +642,7 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
             kind, look, texts = _kind(c, t, f"list_{n}_{y}", lists, notes)
             truth |= kind == "select_one yes_no"
             limits = [f". {sign} {x}" for sign, x in ((">=", f.lower), ("<=", f.upper)) if c.kind == "number" and number(x or "") is not None]
-            prompt = " ".join((f.prompt or "").replace("${", "$ {").split()) or name
+            prompt = _said(f.prompt) or name
             survey[t.name].append([kind, name, prompt, "yes" if f.required and kind != "note" else None, " and ".join(limits) or None, look])
             if kind != "note":
                 said.append((name, texts))
@@ -672,7 +668,7 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
             yield row
         for x in family:
             if above[x.name] == t.name:
-                yield ["begin repeat", names[x.name], x.title or x.name, None, None, None]
+                yield ["begin repeat", names[x.name], _said(x.title or x.name), None, None, None]
                 yield from sheet(x)
                 yield ["end repeat", None, None, None, None, None]
 
@@ -681,7 +677,7 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
         for x in family:
             if above[x.name] == t.name:
                 tag = names[x.name]
-                out += "".join(f"<{tag}>{entry(x, k)}</{tag}>" for k in below[x.name].get(t._rows[i].get(t.id_column), ()))
+                out += "".join(f"<{tag}>{entry(x, k)}</{tag}>" for k in below[x.name].pop(t._rows[i].get(t.id_column), ()))
         return out
 
     title, own = top.title or getattr(project, "title", "") or top.name, names[top.name]
@@ -691,10 +687,15 @@ def write_odk(project, path, form: str | None = None, deleted: bool = False) -> 
         for i, r in enumerate(top._rows):
             key = r.get(top.id_column)
             if not (isinstance(key, str) and key.startswith("uuid:")):
-                key = f"uuid:{uuid.uuid5(uuid.NAMESPACE_OID, f'{project.name}|{top.name}|{key if key is not None else i}|{i}')}"
+                key = f"uuid:{uuid.uuid5(uuid.NAMESPACE_OID, f'{project.name}|{top.name}|{i}|{saving.mark_of(r)}')}"
             z.writestr(f"{own}/instances/{i + 1:07}/submission.xml", f'<?xml version="1.0" encoding="utf-8"?>\n<data id={quoteattr(own)} version="1">{entry(top, i)}<meta><instanceID>{escape(key)}</instanceID></meta></data>'.encode())
     notes.append(f"The form is in {workbook.name}. In ODK or KoboToolbox, that goes in first.")
     return notes
+
+
+def _said(label) -> str:
+    """Wording that ODK won't take for the name of a question."""
+    return " ".join((label or "").replace("${", "$ {").split())
 
 
 def _kind(c, t, name: str, lists: list, notes: list[str]) -> tuple[str, str | None, list[str]]:
@@ -706,7 +707,7 @@ def _kind(c, t, name: str, lists: list, notes: list[str]) -> tuple[str, str | No
     if c.choices and c.kind in ("number", "text"):
         many = f.type == "choices"
         listed, now = saving.coded(c, t, r"\S", "ODK", notes, many)
-        lists += [[name, code, label] for code, label in listed]
+        lists += [[name, code, _said(label)] for code, label in listed]
         said = ["" if v is None else " ".join(now[x] for x in saving.code_text(v).split()) if many else now[saving.code_text(v)] for v in c.values]
         return f"select_{'multiple' if many else 'one'} {name}", None, [escape(_BAD.sub("", s)) for s in said]
     if c.kind == "yes/no":

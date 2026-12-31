@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .model import Choice, Field, FileError, Form, Project
 from .nested import Sheet, as_json, below, gather, load, save_json, spread, words
-from .saving import as_text, columns
+from .saving import as_text, code_text, coded, columns, finite, named, only_order, parents
 
 _REF = "LNG_REFERENCE_DATA_"
 _ANSWER = _REF + "CATEGORY_QUESTION_ANSWER_TYPE_"
@@ -177,6 +177,7 @@ def _collect(sheets, name, records, say, template, reference):
             continue
         ticks = about["kind"] == "ticks" or any(isinstance(a.get("value"), list) for answers in by_row.values() for a in answers)
         if about["many"] or any(len(answers) > 1 or a.get("date") for answers in by_row.values() for a in answers):
+            label = label if f"{name}_{label}" not in sheets else f"{kept}.{q}"
             again = sheets[f"{name}_{label}"] = Sheet(f"{name}_{label}", about["prompt"], sheet)
             again.ask("date", "Date", "date", **details)
             _question(again, "value", 1, about, details, [a for answers in by_row.values() for a in answers], ticks)
@@ -287,11 +288,9 @@ def write_godata(project, path, form: str | None = None, deleted: bool = False) 
     """Writes one kind of record as Go.Data imports it, and the questionnaire beside it, in a file whose name ends in .questions.json."""
     path = Path(path)
     tables = project.tables_to_save(deleted)
-    mains = [t for t in tables if t.parent is None]
+    mains = [t for t in tables if parents(tables)[t.name] is None]
     if form is not None:
-        mains = [t for t in tables if t.name.lower() == form.lower()]
-        if not mains:
-            raise FileError(f"{project.name} has no form called {form}.")
+        mains = [named(project, form, tables)]
     if len(mains) != 1:
         raise FileError(f"Go.Data imports one kind of record at a time, and {project.name} has {len(mains)}. Say which one to write: {', '.join(t.name for t in mains)}.")
     main, notes = mains[0], []
@@ -314,25 +313,41 @@ def write_godata(project, path, form: str | None = None, deleted: bool = False) 
 
 def _as_cases(form: Form, tables: list[Form], notes: list[str]) -> Form:
     """Any other survey as cases, with all its questions in the outbreak's questionnaire."""
-    left = [t.name for t in tables if t.parent == form.name]
+    above, left = parents(tables), [form.name]
+    for _ in tables:
+        left += [t.name for t in tables if above[t.name] in left and t.name not in left]
+    left = left[1:]
     if left:
         notes.append(f"Go.Data has nowhere to put forms that belong to a case, so these were left out: {', '.join(left)}.")
     rows = [{"_record": n} for n in range(1, len(form._rows) + 1)]
-    fields = []
-    for c in columns(form, notes, form._rows):
-        if c.name == "_record":
+    fields, taken = [], {"_record"}
+    for c in finite(columns(form, notes, form._rows), form, notes):
+        if c.name == "_record" and only_order(form, "_record"):
             continue
-        name = re.sub(r"[.$\s]", "_", c.name)
-        choices = [Choice(as_text(x.value), x.label) for x in c.choices]
+        name = base = re.sub(r"[.$\s]", "_", c.name)
+        while name in taken:
+            name = f"{base}_{len(taken)}"
+        taken.add(name)
+        if name != base:
+            notes.append(f"{c.name} in {form.name} is called {name}, because another question has the same name in Go.Data.")
+        now, choices = None, []
+        if c.choices:
+            listed, now = coded(c, form, r"\s\S", "Go.Data", notes, many=c.field.type == "choices")
+            choices = [Choice(a, b) for a, b in listed]
+        if c.choices and c.field.type == "choices":
+            for x in choices:
+                fields.append(Field(f"{name}/{x.value}", f"{c.field.prompt}: {x.label}", "checkbox", 1, required=c.field.required, details={"variable": name, "answer": x.value, "answer_label": x.label}))
+            for row, v in zip(rows, c.values):
+                ticked = None if v is None else {now[s] for s in code_text(v).split()}
+                row.update({f"{name}/{x.value}": None if v is None else x.value in ticked for x in choices})
+            continue
         kind = "option" if choices else {"yes/no": "option", "time": "text", "datetime": "text"}.get(c.kind, c.kind)
         if c.kind == "yes/no" and not choices:
             choices = [Choice("true", "Yes"), Choice("false", "No")]
         f = Field(name, c.field.prompt, kind, 1, required=c.field.required, details={"variable": name, "choices": choices})
-        if name in {x.name for x in fields}:
-            raise FileError(f"{form.name} has two questions that would both be called {name} in Go.Data.")
         fields.append(f)
         for row, v in zip(rows, c.values):
-            row[name] = v if v is None or kind in ("number", "date") else str(v).lower() if isinstance(v, bool) else as_text(v)
+            row[name] = now[code_text(v)] if now and v is not None else v if v is None or kind in ("number", "date") else str(v).lower() if isinstance(v, bool) else as_text(v)
     fields.extend(_label(f) for f in form.fields if f.type == "label")
     notes.append("Every answer was put in the questionnaire. Go.Data also needs a name, a classification and a date of reporting for each case, which its import screen lets you choose or fill in.")
     return Form("cases", fields, records=rows, key_columns=["_record"], id_column="_record")

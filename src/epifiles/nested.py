@@ -66,7 +66,7 @@ def _kind(values: list, guess: bool) -> str:
     if guess and {v for v in said} <= {"true", "false"}:
         return "yes/no"
     # Numbers with leading zeros are codes, so they stay as text
-    return "number" if guess and all(re.fullmatch(r"-?(0|[1-9]\d{0,14})(\.\d+)?", v, re.A) for v in said) else "text"
+    return "number" if guess and all(re.fullmatch(r"-?(0|[1-9]\d{0,14})(\.\d+)?", v, re.A) for v in said) and all(str(json.loads(v)) == v for v in said) else "text"  # 1.10 is a code too
 
 
 class Sheet:
@@ -166,6 +166,16 @@ def below(tables: list[Form]) -> dict[str, list]:
     return out
 
 
+def _put(out: dict, name: str, v):
+    """Puts something where its name, with dots in it, says."""
+    at, *path = name.split(".")
+    for p in path:
+        out = out.setdefault(at, {}) if isinstance(out, dict) else {}
+        at = p
+    if isinstance(out, dict):
+        out[at] = v
+
+
 def gather(kids: dict[str, list], form: Form, row: dict, write, skip=()) -> dict:
     """The opposite of spread: a record from a row, with the records of the forms that belong to it. write turns an answer into JSON."""
     out = {}
@@ -179,18 +189,12 @@ def gather(kids: dict[str, list], form: Form, row: dict, write, skip=()) -> dict
                 continue
             except ValueError:
                 pass
-        at, *path = f.name.split(".")
-        into = out
-        for p in path:
-            into = into.setdefault(at, {}) if isinstance(into, dict) else {}
-            at = p
-        if isinstance(into, dict):
-            into[at] = write(f, v)
+        _put(out, f.name, write(f, v))
     for t, by in kids.get(form.name, ()):
         if t.name.startswith(form.name + "_") and t.name not in skip:
             rows = [gather(kids, t, r, write, skip) for r in by.get(row["_record"], ())]
             if rows:
-                out[t.name[len(form.name) + 1 :]] = [r["value"] for r in rows] if all(r.keys() == {"value"} for r in rows) else rows
+                _put(out, t.name[len(form.name) + 1 :], [r["value"] for r in rows] if all(r.keys() == {"value"} for r in rows) else rows)
     return out
 
 

@@ -1,11 +1,18 @@
 """epifiles FILE lists what's in a file. Adding a folder writes its records there as CSV files, and --save writes the whole project in another format."""
 import argparse
 import getpass
+import os
 import sys
+from pathlib import Path
 
 from . import PasswordError, __version__
 from . import open as open_file
 from .saving import FORMATS
+
+
+def _password(ask: str) -> str:
+    """Asks for it, unless it's in EPIFILES_PASSWORD, for programs that can't answer."""
+    return os.environ.get("EPIFILES_PASSWORD") or getpass.getpass(ask)
 
 
 def main(argv=None) -> int:
@@ -21,12 +28,23 @@ def main(argv=None) -> int:
     p.add_argument("--years-from", type=int, metavar="YEAR", help="what two-digit years mean in old files: 1930 means they run from 1930 to 2029")
     p.add_argument("--dictionary", metavar="FILE", help="the project's data dictionary, for a CSV file from REDCap, or the form (.xlsx or .xml), for records from ODK or KoboToolbox, the dictionary (.dcf) for CSPro, the metadata (.json) for DHIS2, or the outbreak (.json) for Go.Data")
     p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("--org-unit", metavar="ID", help="for DHIS2, the ID of the place the records belong to")
+    p.add_argument("--date", metavar="QUESTION", help="for DHIS2, the question that has the date of each record")
     a = p.parse_args(argv)
+    endings = {e for _, some in FORMATS.values() for e in some}
+    if a.folder and Path(a.folder).suffix.lower() in endings and not Path(a.folder).is_dir():
+        p.error(f"to save the project as {a.folder}, put --save before it")
+    for name in ("format", "form", "org_unit", "date"):
+        if getattr(a, name) and not a.save:
+            p.error(f"--{name.replace('_', '-')} only means something with --save")
+    for out in (sys.stdout, sys.stderr):
+        if hasattr(out, "reconfigure"):
+            out.reconfigure(errors="replace")
     try:
         try:
             project = open_file(a.project, None, a.encoding, a.years_from, a.dictionary)
         except PasswordError:
-            project = open_file(a.project, getpass.getpass("Password: "), a.encoding, a.years_from, a.dictionary)
+            project = open_file(a.project, _password("Password: "), a.encoding, a.years_from, a.dictionary)
         for form in project.forms:
             print(f"{form.name}: {len(form.pages)} pages, {sum(f.has_answer for f in form.fields)} questions, {len(form.records(a.deleted))} records")
             for problem in form.problems:
@@ -35,9 +53,9 @@ def main(argv=None) -> int:
             for name, n in project.export(a.folder, a.deleted, a.labels).items():
                 print(f"Wrote {name}.csv, {n} rows")
         if a.save:
-            more = {"form": a.form} if a.form else {}
+            more = {k: getattr(a, k) for k in ("form", "org_unit", "date", "labels") if getattr(a, k)}
             if a.format == "edp7" or a.format is None and a.save.lower().endswith(".edp7"):
-                more["password"] = getpass.getpass("Password for the new package: ")
+                more["password"] = _password("Password for the new package: ")
             for note in project.save(a.save, a.format, deleted=a.deleted, **more):
                 print(f"  Note: {note}")
             print(f"Saved {a.save}")

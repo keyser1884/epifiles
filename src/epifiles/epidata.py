@@ -13,7 +13,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from .model import Choice, Field, FileError, Form, Project, clock, day, number, read_xml
-from .saving import Column, as_text, code_text, columns, digits, finite, parents, rename
+from .saving import Column, as_text, code_text, columns, digits, finite, limits, parents, rename
 
 TYPES = {"ftBoolean": "yes/no", "ftInteger": "number", "ftAutoInc": "number", "ftFloat": "number", "ftDMYDate": "date", "ftMDYDate": "date", "ftYMDDate": "date", "ftDMYAuto": "date", "ftMDYAuto": "date",
          "ftYMDAuto": "date", "ftTime": "time", "ftTimeAuto": "time", "ftUpperString": "uppercase", "ftString": "text", "ftMemo": "multiline"}
@@ -208,19 +208,24 @@ def write_epidata(project, path, deleted: bool = False) -> list[str]:
         linked = any(above[x.name] == t.name and x.parent_column for x in tables)
         t.key_columns = [k for k in t.key_columns if k != "_status" and (k != "_record" or linked or t.id_column != "_record")]
         cols = finite(columns(t, notes), t, notes)
+        limits(cols, t, notes, "EpiData", both=True)
+        if keys.get(above[t.name]) and t.parent_column and all(c.name != t.parent_column for c in cols):  # it needs the key even if nothing has one
+            t.key_columns = [*(k for k in t.key_columns if k != t.parent_column), t.parent_column]
+            cols.insert(0, Column(t.parent_column, Field(t.parent_column, "", "text"), "text", [None] * len(t._rows), []))
         by_name = {c.name: c for c in cols}
         kept = [c for c in cols if c.name in t.key_columns] + [by_name.get(f.name) or Column(f.name, f, "label", [], []) for f in t.fields if f.name in by_name or f.type in ("label", "group") and f.prompt]
         parent = keys.get(above[t.name]) if t.parent_column else None
         taken = {parent.upper()} if parent else set()
+        key = next((c for c in kept if c.name == t.id_column), None)
         for c in kept:
-            if c.name == t.id_column and c.name.startswith("_"):
+            if c is key and c.name.startswith("_"):
                 c.name = f"{t.name}_id"
         own = t.parent_column if parent and t.parent_column in by_name else None
         names = rename([c for c in kept if c.name != own], 64, notes, "EpiData", taken=taken, form=t.name)
         names = iter(names)
         names = [parent if c.name == own else next(names) for c in kept]  # the key has the same name in both forms
         for c, name in zip(kept, names):
-            if linked and c.name in (t.id_column, f"{t.name}_id"):
+            if linked and c is key:
                 keys[t.name] = name
         fields, heads, answers = [], [], []
         for y, (c, name) in enumerate(zip(kept, names)):
@@ -239,8 +244,8 @@ def write_epidata(project, path, deleted: bool = False) -> list[str]:
                 length = max([length, *(len(code_text(x.value)) for x in c.choices)])
             mode = "emMustEnter" if c.field.required else "emNoEnter" if c.field.read_only else "emDefault"
             low, high = (x if number(x or "") is not None else None for x in (c.field.lower, c.field.upper))
-            limits = f'<Ranges><Range start="{low}" end="{high}"/></Ranges>' if low and high and c.kind == "number" else ""
-            fields.append(f'<Field id="{name}" type="{kind}" {at}"200" length="{length}" decimals="{places}" entryMode="{mode}"{" repeat=" + chr(34) + "true" + chr(34) if c.field.repeat_last else ""}{ref}>{say("Question", " ".join((c.field.prompt or name).split()))}{limits}</Field>')
+            ranges = f'<Ranges><Range start="{low}" end="{high}"/></Ranges>' if low and high and c.kind == "number" else ""
+            fields.append(f'<Field id="{name}" type="{kind}" {at}"200" length="{length}" decimals="{places}" entryMode="{mode}"{" repeat=" + chr(34) + "true" + chr(34) if c.field.repeat_last else ""}{ref}>{say("Question", " ".join((c.field.prompt or name).split()))}{ranges}</Field>')
             answers.append((name, said, c.kind == "text" or kind == "ftString"))
         if not fields:
             notes.append(f"{t.name} has no questions with answers, so it has none in EpiData either.")

@@ -265,7 +265,7 @@ def write_redcap(project, path, form: str | None = None, deleted: bool = False) 
     path, notes = Path(path), []
     tables = project.tables_to_save(deleted)
     if tables and all(t.key_columns == RedcapForm.key_columns for t in tables):
-        described, heads, rows = _same(project, tables, notes)
+        described, heads, rows = _same(project, [saving.named(project, form, tables)] if form is not None else tables, notes)
     else:
         described, heads, rows = _new(project, path, form, tables, notes)
     dictionary = path.with_suffix(".dictionary.csv")
@@ -303,7 +303,12 @@ def _same(project, tables, notes):
     """A project that came from REDCap keeps its own names, types and events."""
     repeating = getattr(project, "repeating_events", set())
     described, asked, rows, grouped = [], [], {}, False
-    key = next((f.name for f in tables[0].fields if f.has_answer and not f.name.startswith("redcap_") and f.name != f"{tables[0].name}_timestamp"), "record_id")
+    key = next((f.name for f in tables[0].fields if f.has_answer and not f.name.startswith("redcap_") and f.name != f"{tables[0].name}_timestamp"), None)
+    if key is None or any(r[key] is not None and saving.code_text(r[key]) != str(r["_record"]) for r in tables[0]._rows):
+        key = "record_id"  # the instrument that has the ID isn't there
+        while any(f.name == key for t in tables for f in t.fields):
+            key += "_"
+        described.append(_row(key, tables[0].name, "text", "Record ID"))
     for t in tables:
         boxes = set()
         for f in t.fields:
@@ -341,7 +346,7 @@ def _same(project, tables, notes):
     if any(c.missing for t in tables for f in t.fields if f.has_answer for c in t.choices(f.name)):
         notes.append("The project has codes for missing answers, which are ordinary answers in the data dictionary. REDCap has them in its settings.")
     rows = list(rows.values())
-    fixed = [h for h in _FIXED[:3] if any(r[h] for r in rows)] + (["redcap_data_access_group"] if grouped else [])
+    fixed = [h for h in _FIXED[:3] if any(r[h] or h == _FIXED[1] and r[_FIXED[2]] for r in rows)] + (["redcap_data_access_group"] if grouped else [])
     return described, [key, *fixed, *(n for n in dict.fromkeys(asked) if n != key)], rows
 
 
@@ -351,12 +356,8 @@ def _label(s) -> str:
 
 def _new(project, path, form, tables, notes):
     """Anything else becomes a project where the forms that belong to the first one are instruments that repeat."""
-    family = saving.one_family(project, path, form, tables)
+    family = saving.one_family(project, path, form, tables, notes)
     top, above = family[0], saving.parents(tables)
-    lost = [t.name for t in family[1:] if not t.parent_column]
-    if lost:
-        notes.append(f"These don't say which record of {top.name} each of theirs belongs to, so they were left out: {', '.join(lost)}.")
-        family = [t for t in family if t.name not in lost and above[t.name] not in lost]
     instruments = saving.rename([saving.Column(t.name, None, "", [], []) for t in family], 50, notes, "REDCap", lower=True)
     taken = {n.upper() for n in _FIXED} | {f"{i}_{end}".upper() for i in instruments for end in ("complete", "timestamp")}
     described, asked, rows, places = [], [], [], {}
@@ -370,7 +371,7 @@ def _new(project, path, form, tables, notes):
             keep = {t.id_column} if not counted else set()
             made = [{main: str(n) if counted else saving.code_text(i)} for n, i in enumerate(ids, 1)]
             rows += made
-            places[t.name] = {i: (r[main], None) for i, r in zip(ids, made)}
+            places[t.name] = {i: (r[main], None) for i, r in reversed([*zip(ids, made)])}
         else:
             known, counts, keep, made, orphans = places[above[t.name]], {}, {t.parent_column}, [], 0
             deep = above[t.name] != top.name
@@ -387,7 +388,7 @@ def _new(project, path, form, tables, notes):
                 record, instance = known[r[t.parent_column]]
                 counts[record] = counts.get(record, 0) + 1
                 made.append({main: record, "redcap_repeat_instrument": instrument, "redcap_repeat_instance": str(counts[record]), **({up: str(instance)} if deep else {})})
-                places[t.name][i] = record, counts[record]
+                places[t.name].setdefault(i, (record, counts[record]))
             if orphans:
                 notes.append(f"{orphans} records of {t.name} don't belong to any record of {above[t.name]}, so they were left out.")
             rows += [r for r in made if r]

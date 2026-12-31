@@ -11,7 +11,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .model import Choice, Field, FileError, Project
-from .saving import columns, without_numbering
+from .saving import columns, exact, named, without_numbering
 from .stats import _plain
 from .tables import headings, make_form
 
@@ -26,6 +26,8 @@ def read(path) -> Project:
         found = pyreadr.read_r(str(path))
     except (pyreadr.custom_errors.LibrdataError, pyreadr.custom_errors.PyreadrError, UnicodeDecodeError, ValueError) as e:
         raise FileError(f"{path.name} couldn't be read. It may be damaged, or hold something other than data frames: {e}") from None
+    if not found:
+        raise FileError(f"{path.name} has no data frames that this library can read. If it's a list of them, save each one from R as a file of its own.")
     project = Project(path)
     project.format = "R"
     for name, frame in found.items():
@@ -117,12 +119,18 @@ class _Writer:
             for x in c.choices:
                 if x.value not in values:
                     text = x.label if x.label not in seen else f"{x.label} ({x.value})"
+                    while text in seen:
+                        text += "_"
                     seen[text] = True
                     labels.append(text)
                     values[x.value] = len(labels)
             for v in c.values:
                 if v is not None and v not in values:
-                    labels.append(str(v))
+                    text = str(v)
+                    while text in seen:
+                        text += "_"
+                    seen[text] = True
+                    labels.append(text)
                     values[v] = len(labels)
             return self.integers([values.get(v) for v in c.values], {**label, "levels": self.names(*labels), "class": self.names("factor")})
         if c.kind == "yes/no":
@@ -141,15 +149,16 @@ class _Writer:
 
 def write(project, path, form=None, deleted=False):
     notes, w = [], _Writer()
-    tables = [t for t in project.tables_to_save(deleted) if form is None or t.name.lower() == form.lower()]
-    if not tables:
-        raise FileError(f"{project.name} has no form called {form}." if form else f"{project.name} has no forms.")
+    tables = project.tables_to_save(deleted)
+    if form is not None:
+        tables = [named(project, form, tables)]
     if len(tables) > 1:
+        notes.append("R reads this as a list with a data frame for each form. This library can't open a list again, so save one form at a time if that matters.")
         attributes = {"names": w.names(*(t.name for t in tables))}
         w.start(19, len(tables), attributes)
     for t in tables:
         t = without_numbering(t, project)
-        cols = columns(t, notes)
+        cols = exact(columns(t, notes), t, notes, "R")
         for c in cols:
             if c.kind == "time":
                 notes.append(f"{c.name} in {t.name} is written as text, because R has no type for a time of day.")

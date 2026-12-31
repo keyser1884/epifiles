@@ -285,9 +285,15 @@ def test_a_project_with_no_forms_is_refused(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_an_option_a_format_does_not_have(tmp_path):
-    with pytest.raises(FileError, match="no option called form. It holds every form"):
-        survey(tmp_path).save(tmp_path / "x.epx", form="People")
+def test_one_form_of_a_format_that_holds_several(tmp_path):
+    p = survey(tmp_path)
+    for name in ("x.epx", "x.prj", "x.json", "x.xlsx"):
+        p.save(tmp_path / name, form="visits")
+        assert [f.name for f in epifiles.open(tmp_path / name).forms] == ["Visits"]
+        p.save(tmp_path / name, form="People")  # with the form that belongs to it
+        assert [f.name for f in epifiles.open(tmp_path / name).forms] == ["People", "Visits"]
+    with pytest.raises(FileError, match="no option called colour"):
+        p.save(tmp_path / "x.epx", colour="red")
 
 
 def test_command_line_asks_for_the_password_of_a_package(tmp_path, monkeypatch, capsys):
@@ -297,8 +303,9 @@ def test_command_line_asks_for_the_password_of_a_package(tmp_path, monkeypatch, 
     monkeypatch.setattr("getpass.getpass", lambda _: "secret")
     assert main([str(tmp_path / "study.json"), "--save", str(tmp_path / "new.edp7")]) == 0
     assert len(epifiles.open(tmp_path / "new.edp7", password="secret").forms) == 2
-    assert main([str(tmp_path / "study.json"), "--save", str(tmp_path / "new.epx"), "--form", "People"]) == 1
-    assert "no option called form" in capsys.readouterr().err
+    assert main([str(tmp_path / "study.json"), "--save", str(tmp_path / "new.epx"), "--form", "Nobody"]) == 1
+    assert "has no form called Nobody. It has People, Visits." in capsys.readouterr().err
+
 
 
 # Layout and rules that reading the file back doesn't show
