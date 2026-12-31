@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import datapackage, dbase, epidata, epiinfo3, epiinfo7, native, odk, rdata, rec, redcap, stats, tables
+from . import cspro, datapackage, dbase, epidata, epiinfo3, epiinfo7, native, odk, rdata, rec, redcap, stats, tables
 from .access import AccessFile
 from .model import Choice, Field, FileError, Form, PasswordError, Project
 
@@ -16,12 +16,17 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
 
     encoding is for old files whose accents come out wrong. years_from is for old files whose dates have two-digit
     years: 1930 means they run from 1930 to 2029. dictionary is a second file that says what the first one means:
-    REDCap's data dictionary for a CSV file from REDCap, or the form (.xlsx or .xml) for records from ODK or KoboToolbox.
+    REDCap's data dictionary for a CSV file from REDCap, the form (.xlsx or .xml) for records from ODK or
+    KoboToolbox, or the dictionary (.dcf) for a text file from CSPro, if it isn't next to it under the same name.
     """
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"There's no file at {path}.")
     kind = path.suffix.lower()
+    if kind == ".dcf" or kind == ".dat" or dictionary is not None and cspro.is_dictionary(dictionary):
+        return cspro.read(path, dictionary, encoding)
+    if cspro.is_database(path):
+        return cspro.read_database(path)
     if dictionary is not None and kind in (".csv", ".zip", ".xlsx", ".xml"):
         if kind == ".csv" and Path(dictionary).suffix.lower() == ".csv":
             return redcap.read_csv(path, dictionary, encoding)
@@ -53,4 +58,4 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
         return epiinfo3.Project(path, db) if epiinfo3.is_project(db) else epiinfo7.Project(path, db=db)
     if kind in (".prj", ".accdb", ".db", ".sqlite"):
         return epiinfo7.Project(path, password)
-    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .json, .csv, .xlsx, .dbf, .dta, .sav, .por, .sas7bdat, .xpt, .rds, .rdata, .prj, .mdb, .accdb, .db, .edp7, .rec, .epx and .epz files, REDCap's .xml, REDCap's .csv with its data dictionary, and .zip, .xlsx, .csv and .xml files from ODK or KoboToolbox with their form.")
+    raise FileError(f"{path.name} isn't a kind of file this library knows. It reads .json, .csv, .xlsx, .dbf, .dta, .sav, .por, .sas7bdat, .xpt, .rds, .rdata, .prj, .mdb, .accdb, .db, .edp7, .rec, .epx, .epz, .csdb, .dat and .dcf files, REDCap's .xml, REDCap's .csv with its data dictionary, and .zip, .xlsx, .csv and .xml files from ODK or KoboToolbox with their form.")

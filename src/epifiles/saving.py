@@ -19,6 +19,7 @@ FORMATS = {
     "sas": ("stats", (".xpt",)),
     "r": ("rdata", (".rds",)),
     "dbase": ("dbase", (".dbf",)),
+    "cspro": ("cspro", (".csdb", ".dat", ".dcf")),
 }
 
 
@@ -102,16 +103,16 @@ def without_numbering(form: Form, project) -> Form:
     return form
 
 
-def rename(cols: list[Column], most: int, notes: list[str], program: str, upper: bool = False, plain: bool = True) -> list[str]:
+def rename(cols: list[Column], most: int, notes: list[str], program: str, upper: bool = False, plain: bool = True, taken: set | None = None, reserved=()) -> list[str]:
     """Names a program accepts: short enough, made of letters, digits and underscores, and all different."""
-    out, taken = [], set()
+    out, taken = [], set() if taken is None else taken
     for c in cols:
         limit = most - (len(str(len(cols))) if program == "Stata" and c.choices else 0)  # its list of labels is named after it, with a number
         name = re.sub(r"\W", "_", c.name, flags=re.A if plain else 0)
         name = re.sub(r"^[_\d]+", "", name) or "q" + re.sub(r"\D", "", name)
         name = (name.upper() if upper else name)[:limit]
         n, base = 1, name
-        while name.upper() in taken:
+        while name.upper() in taken or name.upper() in reserved:
             n += 1
             name = base[: limit - len(str(n)) - 1] + f"_{n}"
         taken.add(name.upper())
