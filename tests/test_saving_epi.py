@@ -421,3 +421,44 @@ def test_codes_that_differ_only_in_case_stay_apart(tmp_path):
     rows = epifiles.open(tmp_path / "x.zip", dictionary=tmp_path / "x.form.xlsx").forms[0].records(labels=True)
     assert [r["A"] for r in rows] == ["Male", "Married"]
     assert [r[1] for r in xlsx.read(tmp_path / "x.form.xlsx")["choices"][1:]] == ["m", "M_2"]
+
+
+def test_a_copy_of_an_epi_info_project_keeps_its_order_links_and_pictures(tmp_path):
+    before = epifiles.open(DATA / "EColi.mdb")
+    before.save(tmp_path / "a.db")
+    after = epifiles.open(tmp_path / "a.db")
+    a, b = before.forms[0].records(), after.forms[0].records()
+    assert [r["UniqueKey"] for r in a] == [r["UniqueKey"] for r in b] == list(range(1, 360))
+    assert a == b
+    assert after.links == before.links and len(before.links) == 5 and before.links[0]["from_form"] == "FoodHistory"
+    assert len(after.table("metaImages")) == len(before.table("metaImages")) == 3
+    assert [p["BackgroundId"] for p in after.table("metaPages")] == [p["BackgroundId"] for p in before.table("metaPages")]
+    assert [(v["Width"], v["Height"]) for v in after.table("metaViews")] == [(768, 1028)] * 2
+
+
+def test_links_between_records_go_with_the_project_or_are_mentioned(tmp_path):
+    p = epifiles.open(DATA / "EColi.mdb")
+    assert not any("Links between" in n for n in p.save(tmp_path / "a.json"))
+    assert epifiles.open(tmp_path / "a.json").links == p.links
+    epifiles.open(tmp_path / "a.json").save(tmp_path / "b.db")
+    assert epifiles.open(tmp_path / "b.db").links == p.links
+    assert any("There were 5" in n for n in p.save(tmp_path / "a.xlsx"))
+
+
+def test_numbers_access_keeps_in_four_bytes():
+    values = [r["Latitude"] for r in epifiles.open(DATA / "EColi.mdb").forms[0].records()]
+    assert values[0] == 33.587 and all(len(str(v)) < 12 for v in values if v is not None)
+
+
+def test_long_boxes_get_more_room(tmp_path):
+    fields = [Field(f"q{n}", "", "multiline" if n % 2 else "image") for n in range(8)]
+    Project("x", [Form("F", fields, records=[{"q1": "a"}])]).save(tmp_path / "a.db")
+    boxes = [f.position + (f.page,) for f in epifiles.open(tmp_path / "a.db").forms[0].fields]
+    for (_, top, _, height, page), (_, below, _, _, other) in zip(boxes, boxes[1:]):
+        assert height > 0.1 and top + height < 1 and (other > page or below > top + height)
+
+
+def test_forms_without_records_have_no_tables_yet(tmp_path):
+    Project("x", [Form("Unused", [Field("a", "", "text")]), Form("Visits", [Field("a", "", "text")], records=[{"a": "x"}])]).save(tmp_path / "a.db")
+    p = epifiles.open(tmp_path / "a.db")
+    assert [t for t in p.tables if t.startswith(("Unused", "Visits"))] == ["Visits2", "Visits"] and [len(f.records()) for f in p.forms] == [0, 1]

@@ -13,7 +13,7 @@ from datetime import date, datetime, time
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-from . import aes, datapackage
+from . import aes, datapackage, epiinfo7
 from .epiinfo7 import TYPES
 from .epiinfo7_tables import RESERVED, ROWS, TABLES
 from .model import Field, FileError, Form
@@ -23,7 +23,8 @@ _CODES = {v: k for k, v in TYPES.items()}
 _KINDS = {"number": 5, "date": 7, "time": 8, "datetime": 9, "yes/no": 11, "text": 1, "bytes": 14}
 _FITS = {5: "number", 7: "date", 8: "time", 9: "datetime", 10: "yes/no", 11: "yes/no", 12: "number", 14: "bytes"}
 _SPACE = uuid.UUID("5d3c1f0a-7a0f-5e0e-9d43-0b2f1e8a7c55")  # so that the same record always gets the same ID
-_PER_PAGE = 20
+_PER_PAGE = 20  # lines
+_TALL = {4: 3, 14: 5, 16: 5}  # how many lines a box needs, if not one
 _SAME = """UniqueId ControlFontFamily ControlFontStyle ControlFontSize ControlTopPositionPercentage ControlLeftPositionPercentage ControlHeightPercentage ControlWidthPercentage TabIndex HasTabStop PromptFontFamily PromptFontStyle
 PromptFontSize PromptTopPositionPercentage PromptLeftPositionPercentage ShouldRepeatLast IsRequired IsReadOnly IsEncrypted ShouldRetainImageSize MaxLength Lower Upper Pattern ShowTextOnRight CheckCodeBefore CheckCodeAfter Sort List
 BackgroundColor""".split()
@@ -51,6 +52,9 @@ class _View:
     ids: list[str] = field(default_factory=list)
     above: list[str | None] = field(default_factory=list)
     status: list[int] = field(default_factory=list)
+    numbers: list[int] = field(default_factory=list)  # UniqueKey, which is the order Epi Info shows them in
+    came_from: list[int] = field(default_factory=list)  # which page of the original each page was
+    known: dict = field(default_factory=dict)  # each record's ID before and after
 
 
 def _guid(v) -> str | None:
@@ -84,7 +88,10 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
         v.ids = [_guid(k) or str(uuid.uuid5(_SPACE, f"{project.name}\x1f{t.name}\x1f{k}\x1f{mark_of(r)}")) for k, r in zip(raw, t._rows)]
         if len(set(v.ids)) < len(v.ids):
             v.ids = [str(uuid.uuid5(_SPACE, f"{project.name}\x1f{t.name}\x1f{n}\x1frow")) for n in range(len(raw))]
-        keys[t.name] = dict(reversed([*zip(raw, v.ids)]))
+        keys[t.name] = v.known = dict(reversed([*zip(raw, v.ids)]))
+        before = [r.get("UniqueKey") for r in t._rows]
+        good = all(type(k) is int and 0 < k < 2**31 for k in before) and len(set(before)) == len(before)
+        v.numbers = before if good else list(range(1, len(v.ids) + 1))
         if t.parent_column:
             known = keys.get(parent, {})
             v.above = [known.get(r[t.parent_column]) or _guid(r[t.parent_column]) for r in t._rows]
@@ -143,9 +150,17 @@ def _items(t: Form, v: _View, ours: bool, notes: list[str]):
         pages[c.field.page or 1][-1].members = [now[m] for m in c.field.members if m in now]
     for n, items in pages.items():
         title = re.sub(r"[^\w ]", " ", t.pages[n - 1] if n <= len(t.pages) else "").strip()[:60] or f"Page {n}"
-        placed = ours and all(i.field.position for i in items)
-        for start in range(0, len(items) or 1, len(items) or 1 if placed else _PER_PAGE):
-            v.pages.append((title if start == 0 else f"{title[:55]} {start // _PER_PAGE + 1}", items[start : start + (len(items) if placed else _PER_PAGE)]))
+        placed = ours and any(i.field.position for i in items)
+        sheets, used = [[]], 0
+        for i in items:
+            if not placed and used + _TALL.get(i.code, 1) > _PER_PAGE:
+                sheets.append([])
+                used = 0
+            sheets[-1].append(i)
+            used += _TALL.get(i.code, 1)
+        for k, sheet in enumerate(sheets, 1):
+            v.pages.append((title if k == 1 else f"{title[:55]} {k}", sheet))
+            v.came_from.append(n)
 
 
 def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str], in_grid: bool = False) -> _Item:
@@ -229,6 +244,9 @@ def write_epiinfo7(project, path, deleted: bool = False) -> list[str]:
         for name, text in getattr(project, "programs", {}).items():
             c.execute("insert into metaPrograms (Name, Content, Comment, DateCreated, DateModified, Author) values (?,?,?,?,?,?)", (name, text, "", now.isoformat(" ", "seconds"), now.isoformat(" ", "seconds"), ""))
         _Writer(c, views).run()
+        _links(c, project, views, notes)
+        if isinstance(project, epiinfo7.Project):
+            _look(c, project, views)
         c.commit()
     driver = "Epi.Data.SQLite.SQLiteDBFactory, Epi.Data.SQLite"
     where = _seal(f"Provider=Epi.Data.SQLite.1.0.0.0;Data Source={db.name}")
@@ -246,6 +264,43 @@ def _seal(s: str) -> str:
     source that CDC publishes. Some of the versions they release have another."""
     key = hashlib.md5(hashlib.md5(b"80787d6053694493be171dd712e51c61" + b"476ba16073764022bc7f262c6d67ebef").digest()).digest()
     return base64.b64encode(aes.encrypt(s.encode(), key, b"0f8f*d5bd&cb4~9f")).decode()
+
+
+def _links(c, project, views, notes):
+    """Which records were linked to which, such as who infected whom."""
+    ids, by_form = {name: k for k, name in c.execute("select ViewId, Name from metaViews")}, {v.form.name: v for v in views}
+    lost = 0
+    for k in getattr(project, "links", None) or []:
+        a, b = by_form.get(k["from_form"]), by_form.get(k["to_form"])
+        if a and b and k["from"] in a.known and k["to"] in b.known:
+            c.execute("insert into metaLinks (FromRecordGuid, ToRecordGuid, FromViewId, ToViewId) values (?,?,?,?)", (a.known[k["from"]], b.known[k["to"]], ids[a.name], ids[b.name]))
+        else:
+            lost += 1
+    if lost:
+        notes.append(f"{lost} links between records were left out, because a record at one end isn't in the copy.")
+
+
+def _look(c, project, views):
+    """The size of an Epi Info form's pages, and the pictures behind them."""
+    db, forms = project._db, {f.name: f for f in project.forms}
+    for v in db.rows("metaViews"):
+        made = next((x for x in views if x.form.name == v["Name"]), None)
+        for k in ("Width", "Height", "Orientation", "LabelAlign"):
+            if made and v.get(k):
+                c.execute(f"update metaViews set {k} = ? where Name = ?", (v[k], made.name))
+    if "metaBackgrounds" not in db or "metaImages" not in db:
+        return
+    pictures = {p["ImageId"]: p for p in db.rows("metaImages") if isinstance(p.get("Image"), bytes)}
+    behind = {b["BackgroundId"]: b for b in db.rows("metaBackgrounds")}
+    c.executemany("insert into metaImages (ImageId, Image, ImageUniqueValue) values (?,?,?)", [(k, p["Image"], p.get("ImageUniqueValue")) for k, p in pictures.items()])
+    c.executemany("insert into metaBackgrounds (BackgroundId, ImageId, ImageLayout, Color) values (?,?,?,?)", [(k, b.get("ImageId") if b.get("ImageId") in pictures else None, b.get("ImageLayout") or "", b.get("Color") or 0) for k, b in behind.items()])
+    used = {p["PageId"]: p.get("BackgroundId") for p in db.rows("metaPages")}
+    for v in views:
+        view = c.execute("select ViewId from metaViews where Name = ?", (v.name,)).fetchone()[0]
+        pages = forms[v.form.name]._page_ids if v.form.name in forms else []
+        for k, n in enumerate(v.came_from):
+            if n <= len(pages) and used.get(pages[n - 1]) in behind:
+                c.execute("update metaPages set BackgroundId = ? where ViewId = ? and Position = ?", (used[pages[n - 1]], view, k))
 
 
 class _Writer:
@@ -280,8 +335,10 @@ class _Writer:
                 if child.parent is v and child.form.name not in opens:  # Epi Info reaches a related form with a button
                     v.pages[-1][1].append(_Item(rename([Column(f"Open_{child.name}", None, "", [], [])], 64, [], "", taken={i.name.upper() for _, items in v.pages for i in items})[0], 20, Field("", child.form.title or child.form.name, "relate", related_form=child.form.name)))
             for k, (_, items) in enumerate(v.pages, 1):
+                line = 0
                 for y, i in enumerate(items):
-                    row = self.layout(i, y)
+                    row = self.layout(i, y, line)
+                    line += _TALL.get(i.code, 1)
                     if i.choices:
                         row.update(self.choices(v, i))
                     if i.code == 20:
@@ -295,20 +352,23 @@ class _Writer:
                     if i.code == 15:
                         waiting.append((made, v.form.name, i.field.details.get("SourceFieldId")))
                     if i.grid:
-                        self.grid(i, made, f"{v.name}{page_ids[id(v), k]}{i.name}")
-                self.answers(v, f"{v.name}{page_ids[id(v), k]}", items)
+                        self.grid(i, made, f"{v.name}{page_ids[id(v), k]}{i.name}" if v.ids else "")
+                if v.ids:
+                    self.answers(v, f"{v.name}{page_ids[id(v), k]}", items)
+            if not v.ids:
+                continue  # Epi Info makes these tables when data entry starts, and can't show links between records if there are empty ones
             self.c.execute(f"create table {_quote(v.name)} (UniqueKey INTEGER primary key not null, RECSTATUS smallint not null default 1, GlobalRecordId TEXT(255) not null, FirstSaveLogonName TEXT(255), FirstSaveTime TEXT, LastSaveLogonName TEXT(255), LastSaveTime TEXT, FKEY TEXT(255))")
-            self.c.executemany(f"insert into {_quote(v.name)} (UniqueKey, RECSTATUS, GlobalRecordId, FKEY) values (?,?,?,?)", list(zip(range(1, len(v.ids) + 1), v.status, v.ids, v.above)))
+            self.c.executemany(f"insert into {_quote(v.name)} (UniqueKey, RECSTATUS, GlobalRecordId, FKEY) values (?,?,?,?)", list(zip(v.numbers, v.status, v.ids, v.above)))
         for made, form, source in waiting:
             self.c.execute("update metaFields set SourceFieldId = ? where FieldId = ?", (field_ids.get((form, source)), made))
 
-    def layout(self, i: _Item, y: int) -> dict:
+    def layout(self, i: _Item, y: int, line: int) -> dict:
         d = i.field.details
         if "ControlFontFamily" in d:
             return {k: str(d[k]) if isinstance(d[k], uuid.UUID) else d[k] for k in _SAME if d.get(k) is not None}
-        top = 0.04 + y * 0.045
+        top = 0.04 + line * 0.045
         out = {"UniqueId": str(uuid.uuid4()), "ControlFontFamily": "Segoe UI", "ControlFontStyle": "Regular", "ControlFontSize": 9.0, "ControlTopPositionPercentage": top, "ControlLeftPositionPercentage": 0.05 if i.code in (2, 10, 20, 21) else 0.5,
-               "ControlHeightPercentage": 0.03, "ControlWidthPercentage": 0.85 if i.code in (2, 10, 21) else 0.4, "TabIndex": float(y), "HasTabStop": 1, "CheckCodeBefore": "", "CheckCodeAfter": ""}
+               "ControlHeightPercentage": 0.045 * _TALL.get(i.code, 1) - 0.015, "ControlWidthPercentage": 0.85 if i.code in (2, 10, 21) else 0.4, "TabIndex": float(y), "HasTabStop": 1, "CheckCodeBefore": "", "CheckCodeAfter": ""}
         if i.code not in (2, 20, 21):
             out.update(PromptFontFamily="Segoe UI", PromptFontStyle="Regular", PromptFontSize=9.0, PromptTopPositionPercentage=top, PromptLeftPositionPercentage=0.05, ShouldRepeatLast=int(i.field.repeat_last), IsRequired=int(i.field.required), IsReadOnly=int(i.field.read_only))
         if i.code in _PATTERNS:
@@ -356,6 +416,8 @@ class _Writer:
         items = g.pages[0][1]
         for n, (name, code) in enumerate([("UniqueRowId", 28), ("RECSTATUS", 22), ("GlobalRecordId", 26), ("FKEY", 24), *((x.name, x.code) for x in items)]):
             self.insert("metaGridColumns", Name=name, Position=n, Text=next((x.field.prompt or name for x in items if x.name == name), name)[:64], ShouldRepeatLast=0, IsRequired=0, IsReadOnly=0, Width=100, Size=255 if code == 1 else 0, FieldId=made, FieldTypeId=code)
+        if not table:
+            return
         self.c.execute(f"create table {_quote(table)} (UniqueKey INTEGER primary key not null, UniqueRowId TEXT(255), GlobalRecordId TEXT(255), RECSTATUS smallint not null default 1, FKEY TEXT(255)" + "".join(f", {_quote(x.name)} {_COLUMN.get(x.code, 'text(255)')}" for x in items) + ")")
         self.c.executemany(f"insert into {_quote(table)} values (?,?,?,1,?{',?' * len(items)})", [(n + 1, key, key, g.above[n], *(_stored(x, x.values[n]) for x in items)) for n, key in enumerate(g.ids)])
 
@@ -410,5 +472,5 @@ def write_edp7(project, path, password: str | None = None, deleted: bool = False
     plain = datapackage._MARK + base64.b64encode(len(text).to_bytes(4, "little", signed=len(text) < 1 << 31) + gzip.compress(text, mtime=0))
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), datapackage._SALT, datapackage._ROUNDS, 32)
     path.write_bytes(aes.encrypt(plain, key, datapackage._START))
-    notes.append("A package holds the answers but not the wording of the questions or the lists of answers. Whoever receives it needs the same project in Epi Info.")
+    notes.append("A package holds the answers but not the wording of the questions or the lists of answers. Whoever receives it needs the same project, and a copy of Epi Info built from CDC's published source. The version CDC released can't open it.")
     return notes

@@ -122,7 +122,7 @@ def read(path, password: str | None = None) -> Project:
     if password is None:
         raise PasswordError(f"{path.name} has a password.")
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), _SALT, _ROUNDS, 32)
-    wrong = f"That isn't the password for {path.name}, or whoever made it changed Epi Info's encryption settings."
+    wrong = f"That isn't the password for {path.name}, or it was made by a version of Epi Info that CDC released, which this library can't open. Ask for the project itself instead."
     try:
         plain = aes.decrypt(path.read_bytes(), key, _START)
     except ValueError:

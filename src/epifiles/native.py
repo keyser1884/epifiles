@@ -97,7 +97,7 @@ def to_dict(project: Project, deleted: bool = False) -> dict:
         if form.problems:
             out["problems"] = list(form.problems)
         forms.append(out)
-    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), "forms": forms}
+    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), **({"links": links} if (links := getattr(project, "links", None)) else {}), "forms": forms}
 
 
 def write(project: Project, path, deleted: bool = False) -> list[str]:
@@ -122,6 +122,7 @@ def from_dict(data: dict, path="project.json") -> Project:
         project = Project(path)
         project.name, project.title, project.format = data.get("name") or path.stem, data.get("title") or "", data.get("source") or ""
         project.programs = {str(k): str(v) for k, v in (data.get("programs") or {}).items()}
+        project.links = [{k: d.get(k) for k in ("from_form", "from", "to_form", "to")} for d in data.get("links") or []]
         project.repeating_events = set(data.get("repeating_events", ()))
         for d in data["forms"]:
             fields = []

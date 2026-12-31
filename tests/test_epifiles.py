@@ -6,7 +6,7 @@ import struct
 from pathlib import Path
 
 import pytest
-from answers import digest
+from answers import as_the_driver_does, digest
 
 import epifiles
 from epifiles.__main__ import main
@@ -23,7 +23,7 @@ def opened():
 
 @pytest.mark.parametrize("file, table", TABLES)
 def test_same_as_microsofts_driver(opened, file, table):
-    rows = opened[file].rows(table)
+    rows = as_the_driver_does(opened[file], table, opened[file].rows(table))
     assert [len(rows), digest(rows)] == ANSWERS[file][table]
 
 

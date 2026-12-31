@@ -5,7 +5,7 @@ from datetime import date, time
 from pathlib import Path
 
 import pytest
-from answers import digest
+from answers import as_the_driver_does, digest
 
 import epifiles
 from epifiles import Choice
@@ -21,7 +21,7 @@ def project():
 
 @pytest.mark.parametrize("table", ANSWERS)
 def test_access_97_same_as_jet(project, table):
-    rows = project.table(table)
+    rows = as_the_driver_does(project._db, table, project.table(table))
     assert [len(rows), digest(rows)] == ANSWERS[table]
 
 

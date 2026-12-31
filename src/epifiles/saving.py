@@ -135,6 +135,8 @@ def _general(project, format: str) -> list[str]:
             notes.append(f"The check code was left out for: {', '.join(having)}.")
         if getattr(project, "programs", None):
             notes.append(f"Saved analysis programs were left out: {', '.join(project.programs)}.")
+        if getattr(project, "links", None):
+            notes.append(f"Links between records, such as who infected whom, were left out. There were {len(project.links)}.")
     if format in ("epiinfo7", "edp7", "godata", "dhis2", "cspro") and format != project.format.lower():
         having = [f"{f.name} in {t.name}" for t in project.forms for f in t.fields if f.has_answer and sum(x.missing for x in t.choices(f.name)) > (format == "cspro")]
         if having:

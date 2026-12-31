@@ -6,6 +6,7 @@ Access 97. Each table has a definition page that lists its columns and points to
 from __future__ import annotations
 
 import codecs
+import math
 import struct
 import uuid
 from collections import namedtuple
@@ -23,6 +24,21 @@ BOOL, BYTE, INT, LONG, MONEY, FLOAT, DOUBLE, DATE, BINARY, TEXT, OLE, MEMO, GUID
 _SIMPLE = {BYTE: struct.Struct("<B"), INT: struct.Struct("<h"), LONG: struct.Struct("<i"), FLOAT: struct.Struct("<f"), DOUBLE: struct.Struct("<d"), BIGINT: struct.Struct("<q")}
 _READABLE = {*_SIMPLE, BOOL, MONEY, DATE, BINARY, TEXT, OLE, MEMO, GUID, NUMERIC}
 _DAY_0 = datetime(1899, 12, 30)
+
+
+def _shortest(v: float) -> float:
+    """33.594 in four bytes is 33.59400177 in eight. This gives the number that was typed, as Access and Epi Info do."""
+    stored = struct.pack("<f", v)
+    for places in range(6, 9):
+        short = float(f"{v:.{places}g}")
+        try:
+            if struct.pack("<f", short) == stored:
+                return short
+        except OverflowError:  # rounding up the largest one goes too far
+            continue
+    return float(f"{v:.9g}")
+
+
 _u16 = struct.Struct("<H").unpack_from
 _u32 = struct.Struct("<I").unpack_from
 
@@ -300,7 +316,8 @@ class AccessFile:
         if c.type == TEXT:
             return self._decode(raw)
         if c.type in _SIMPLE:
-            return _SIMPLE[c.type].unpack_from(raw)[0]
+            v = _SIMPLE[c.type].unpack_from(raw)[0]
+            return _shortest(v) if c.type == FLOAT and math.isfinite(v) else v
         if c.type == DATE:
             return _date(struct.unpack_from("<d", raw)[0])
         if c.type == MEMO:

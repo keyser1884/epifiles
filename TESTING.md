@@ -4,7 +4,7 @@ For Access, Microsoft's own driver is the reference. This library reads all 2.4 
 
 On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
 
-The data package reader follows CDC's source code. It was tested on packages of invented records, encrypted with the same .NET classes that Epi Info uses, not on real ones. The one sample CDC publishes doesn't open with any password we could find.
+The data package reader follows CDC's source code. It was tested on packages of invented records, encrypted with the same .NET classes that Epi Info uses, not on real ones. The one sample CDC publishes doesn't open with any password we could find. Epi Info 7.2.7.0, the last version CDC released, can't open these packages and makes ones that this library can't open, because it encrypts them with values that aren't in the published source.
 
 Microsoft's current driver can't open Access 97 files, so those are compared with the older Jet engine that comes with Windows. All 58,000 values in 14 files are the same.
 
@@ -31,6 +31,8 @@ dBase 7's whole numbers are read as its documentation says, and were tested only
 
 About 60,000 damaged files, made by changing good ones of nearly every kind at random, either opened or raised this library's own error. The exception was two `.sav` files that crashed pyreadstat.
 
-What hasn't been done is to open the results in Epi Info, EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves.
+Projects were also opened in Epi Info 7.2.7.0. Its own code read copies of the 16 sample projects that come with it, and all of the roughly 187,000 answers it gave were the same as in the originals. That leaves out grids and the 15 records in related forms. A project of invented records, with a grid, a photograph, lists of answers and a related form, was looked at on screen. Epi Info also changed a record in it, and added one to an empty copy. The check code in the copies wasn't tested.
+
+What hasn't been done is to open the results in EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves.
 
 None of the samples hold records from real use. If you have a file that it reads wrongly, please say so, but don't send anyone patient data.

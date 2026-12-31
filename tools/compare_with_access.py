@@ -12,6 +12,8 @@ from pathlib import Path
 import pyodbc
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
+from answers import as_the_driver_does  # noqa: E402
 from epifiles.access import AccessFile, FileError  # noqa: E402
 
 total, wrong, examples = Counter(), Counter(), {}
@@ -68,7 +70,7 @@ def main(folder):
             if everything - set(db.unsupported(name)) != set(columns):
                 note("columns", path.name, name)
                 continue
-            ours = [tuple(same(r[c]) for c in columns) for r in ours_raw]
+            ours = [tuple(same(r[c]) for c in columns) for r in as_the_driver_does(db, name, ours_raw)]
             if len(ours) != len(theirs):
                 note("number of rows", path.name, name, len(theirs), len(ours))
             # The driver doesn't promise an order, so rows are matched as whole records

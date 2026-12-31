@@ -81,6 +81,8 @@ class Form(BaseForm):
             if status == 0 and not deleted:
                 continue
             out[key] = {"GlobalRecordId": key, "FKEY": _key(row.get("fkey")), "UniqueKey": row.get("uniquekey"), "RecStatus": status}
+        if all(isinstance(r["UniqueKey"], int) for r in out.values()):  # the order they were entered in
+            out = dict(sorted(out.items(), key=lambda x: x[1]["UniqueKey"]))
         for number, page in enumerate(self._page_ids, 1):
             fields = [f for f in self.fields if f.page == number and f.has_answer]
             table = f"{self.name}{page}"
@@ -186,6 +188,12 @@ class Project(BaseProject):
     def programs(self) -> dict[str, str]:
         """Saved Classic Analysis programs."""
         return {p["Name"]: p["Content"] or "" for p in self._db.rows("metaPrograms")} if "metaPrograms" in self._db else {}
+
+    @property
+    def links(self) -> list[dict]:
+        """Records that data entry linked to each other, such as who infected whom, by GlobalRecordId."""
+        names = {v["ViewId"]: v["Name"] for v in self._db.rows("metaViews")}
+        return [{"from_form": names.get(k["FromViewId"]), "from": _key(k["FromRecordGuid"]), "to_form": names.get(k["ToViewId"]), "to": _key(k["ToRecordGuid"])} for k in self._db.rows("metaLinks")] if "metaLinks" in self._db else []
 
     def _grid_columns(self, field_id):
         rows = [c for c in self._db.rows("metaGridColumns") if c["FieldId"] == field_id and c["FieldTypeId"] not in _SYSTEM]
