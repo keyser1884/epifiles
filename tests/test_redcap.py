@@ -119,7 +119,7 @@ def test_records(tmp_path, events, which):
          "person_complete": "2"},
         {"_record": "B", "_event": event, "_instance": None, "_group": None, "id": "B", "born": "REF", "sex": "NK", "address": None, "drugs___a": False, "drugs___b_2": False, "smoker": None, "person_complete": "0"}]
     # Only the XML file lists the project's codes for missing answers
-    assert person.problems == (["born has 1 answers that don't fit its type, left as text. The first is in record B."] if which else [])
+    assert person.problems == (["born has 1 answers that don't fit its type, left as text. The first is in record B.", "sex has 1 answers that aren't in its list. The first is in record B."] if which else [])
     assert visit.records() == [
         {"_record": "A", "_event": event, "_instance": 1, "_group": "north", "seen": datetime(2024, 1, 2, 3, 4, 5), "at": time(9, 30), "weight": 70.5, "count": 3, "bmi": 21.5, "scan": "s.png", "visit_complete": "1"},
         {"_record": "A", "_event": event, "_instance": 2, "_group": "north", "seen": None, "at": None, "weight": 71, "count": "lots", "bmi": None, "scan": None, "visit_complete": "2"}]

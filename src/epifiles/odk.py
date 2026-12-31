@@ -338,6 +338,8 @@ def _xform(path) -> _Builder:
                     shape = "label"  # which is how a note is stored
                 if bind is not None:
                     details.update(bind.attrib)
+                if tag == "upload" and control.get("mediatype"):
+                    details["media"] = control.get("mediatype")
                 b.add(form, path, label(control), shape, required=bind is not None and _says_yes(bind.get("required")), read_only=fixed, details=details)
 
     walk(top, (), b.forms[0])
@@ -403,6 +405,10 @@ def _columns(form, head, point) -> tuple[dict, dict, set]:
         path = f.details["path"].split("/")
         within = path[len(form._path) :]
         spellings.append([(between, tuple(p)) for p in (within, path) if len(p) > 1 for between in _BETWEEN] + [(between, (path[-1],)) for between in _BETWEEN])
+    # A question called hh_size and one called size in the group hh can both look like hh_size
+    whole = {}
+    for f, names in zip(form.fields, spellings):
+        whole.setdefault(names[-1][1][-1], []).append({between.join(p) for between, p in names if len(p) > 1})
     unclear = set()
     for grouped in (True, False):
         if not grouped:
@@ -414,9 +420,12 @@ def _columns(form, head, point) -> tuple[dict, dict, set]:
                 if f.name in found or (len(parts) > 1) != grouped or not grouped and parts[-1] in unclear:
                     continue
                 name = between.join(parts)
+                if grouped and len(left.get(name, ())) == 1 and any(not own & left.keys() for own in whole.get(name, ())):
+                    continue
                 at, places, ticks = None, [], {}
                 if f.type == "location":
-                    places = [p for p in (take(between.join([*parts[:-1], point(parts[-1], part)])) for part in _POINT) if p is not None]
+                    places = [take(between.join([*parts[:-1], point(parts[-1], part)])) for part in _POINT]
+                    places = places if any(p is not None for p in places) else []
                 at = take(name)
                 if at is None and places:
                     at = take(parts[-1])  # KoboToolbox leaves the groups off this one
@@ -456,19 +465,26 @@ def _fill(project, form, head, rows, extra, point, key, source):
     if not found and any(f.has_answer for f in form.fields if f.name not in added):
         raise FileError(f"{source} doesn't match the form. If it came from KoboToolbox, export it with XML values and headers, not labels.")
     asked = {name: form[name] for name in found}
+    flat = {}
     for n, row in enumerate(rows, 1):
         row = [*row, *[None] * (len(head) - len(row))]
         answers = {name: row[i] for name, i in added.items()}
         for name, (at, parts, ticks) in found.items():
             v = row[at] if at is not None else None
             if parts and v is None:
-                v = " ".join(t for t in (_text(row[p]) for p in parts) if t)
+                said = [_text(row[p]) if p is not None else "" for p in parts]
+                if said[0] and said[1] and not said[2] and any(said[3:]):  # the third number would be taken for the altitude
+                    said[2] = "0"
+                    flat[name] = flat.get(name, 0) + 1
+                v = " ".join(t for t in said if t)
             elif at is None and ticks:
                 v = " ".join(code for code, i in ticks.items() if _text(row[i]).lower() in ("1", "true"))
             answers[name] = v
             if asked[name].type == "label" and _text(v).strip():
                 asked[name].type = "text"  # a question that can't be changed looks like a note, but can have an answer
         form._entries.append((*key(row, n), answers))
+    for name, times in flat.items():
+        form.notes.append(f"{name} has {times} places with an accuracy but no altitude, which was read as 0, because ODK puts the altitude first.")
 
 
 def _repeat_tables(project, tables, path_name):
@@ -735,7 +751,9 @@ def _kind(c, t, name: str, lists: list, notes: list[str]) -> tuple[str, str | No
         one = all(_place(v) for v in c.values if v)
         many = all(all(map(_place, v.strip().rstrip(";").split(";"))) for v in c.values if v)
         return own if own in ("geotrace", "geoshape") and many else "geopoint" if one else "text", None, said
-    if f.type == "file" and own in _FILES:
-        notes.append(f"{c.name} in {t.name} has the names of files, but not the files.")
-        return own, None, said
+    if f.type == "file":
+        if any(said):
+            notes.append(f"{c.name} in {t.name} has the names of files, but not the files.")
+        media = str(f.details.get("media", "")).partition("/")[0]
+        return own if own in _FILES else media if media in _FILES else "file", None, said
     return "text", "multiline" if f.type == "multiline" or any("\n" in v for v in said) else None, said

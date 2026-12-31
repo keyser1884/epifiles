@@ -23,7 +23,8 @@ from .saving import Column, as_text, columns, finite, one_family, only_order, re
 _NEWLINE = "\u2424"  # stands for a new line inside an answer
 _HOUSEKEEPING = {"_record", "_parent", "_id", "_status"}
 _NOTES = "_notes"
-_NOTE_FIELDS = [("field_name", "Question"), ("content", "Note"), ("operator_id", "Written by"), ("modified_time", "Written at")]
+_NOTE_PLACES = [("level_key", "IDs below the first level"), ("record_occurrence", "Which of the records"), ("item_occurrence", "Which time in the record"), ("subitem_occurrence", "Which part")]
+_NOTE_FIELDS = [("field_name", "Question"), ("content", "Note"), ("operator_id", "Written by"), ("modified_time", "Written at"), *_NOTE_PLACES]
 
 
 # ---------------------------------------------------------------- dictionaries
@@ -462,7 +463,10 @@ def _read_database(path: Path, db) -> Project:
     main = plan[0][1]
     root = {}
 
+    project.case_details = {}  # what only another CSPro database has room for
+
     def about(case):
+        project.case_details[case["id"]] = case
         status = "deleted" if case["deleted"] else "partial" if case.get("partial_save_mode") else "verified" if case.get("verified") else "normal"
         return {"_id": case["id"], "_status": status}
 
@@ -534,9 +538,9 @@ def _read_database(path: Path, db) -> Project:
             above = here
     reader.note(project.forms)
     if "notes" in tables:
-        written = [{"_parent": root[r["case_id"]]["_record"], **{k: r[k] for k, _ in _NOTE_FIELDS}} for r in db.execute("SELECT * FROM notes ORDER BY rowid") if r["case_id"] in root]
+        written = [{"_parent": root[r["case_id"]]["_record"], **{k: r[k] if k in r.keys() else None for k, _ in _NOTE_FIELDS}} for r in db.execute("SELECT * FROM notes ORDER BY rowid") if r["case_id"] in root]
         if written:
-            kinds = [Field(k, q, "number" if k == "modified_time" else "text", 1) for k, q in _NOTE_FIELDS]
+            kinds = [Field(k, q, "number" if k == "modified_time" or k.endswith("_occurrence") else "text", 1) for k, q in _NOTE_FIELDS]
             project.forms.append(Form(_NOTES, kinds, ["Notes that interviewers wrote"], parent=main.name, records=written, key_columns=["_parent"], parent_column="_parent"))
     for form in project.forms:
         form._read = _without_deleted(form, project, main)
@@ -571,6 +575,9 @@ def _names(wanted: list, most: int, notes: list, taken: set) -> list[str]:
     return rename(wanted, most, notes, "CSPro", upper=True, taken=taken, reserved=RESERVED if most == 32 else ())
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
 class _Item:
     """One item as it will be written: its shape, and its answers, one list for each time it's repeated."""
 
@@ -586,12 +593,20 @@ class _Item:
         if kind in ("time", "datetime"):
             notes.append(f"{column.name} in {where} is written as text, because CSPro has no type for a time.")
         if kind == "yes/no":
+            as_number = [c.value if type(c.value) in (int, float) else {"1": 1, "true": 1, "yes": 1, "y": 1, "0": 0, "false": 0, "no": 0, "n": 0}.get(str(c.value).strip().lower()) for c in self.choices]
+            if None in as_number or len(set(as_number)) < len(as_number):
+                notes.append(f"{column.name} in {where} is only yes or no now, without the wording it had for it.")
+                self.choices = []
+            self.choices = [Choice(v, c.label, c.missing) for v, c in zip(as_number, self.choices)]
             self.values, self.choices = [[None if v is None else int(v) for v in column.values]], self.choices or [Choice(1, "Yes"), Choice(0, "No")]
             kind = "number"
         elif kind == "date":
             self.values, self.date = [[None if v is None else v.year * 10000 + v.month * 100 + v.day for v in column.values]], True
         elif kind != "number":
             self.values = [[None if v is None else as_text(v) for v in column.values]]
+            if any(_CONTROL.search(v) for v in self.values[0] if v):
+                notes.append(f"{column.name} in {where} has control characters, which CSPro's files can't have, so they were left out.")
+                self.values = [[_CONTROL.sub("", v) if v else v for v in self.values[0]]]
         codes = [c.value for c in self.choices]
         self.numeric = kind in ("number", "date")
         if all(v is None for v in column.values) and kind == "text":
@@ -814,6 +829,9 @@ def _build(project, path: Path, form: str | None, deleted: bool, notes: list[str
         r.type = t
     width = len(types[0])
     place = 1 + width
+    long = [i.field.name for level in levels for i in [*level.ids, *(i for r in level.records for i in r.items)] if any(len(s or "") > 255 for s in (i.field.prompt, *(c.label for c in i.choices)))]
+    if long:
+        notes.append(f"CSPro has room for 255 characters of wording, so some was cut short for: {', '.join(dict.fromkeys(long))}.")
     for level in levels:
         for i in level.ids:
             i.start = place
@@ -972,13 +990,21 @@ def write(project, path, form=None, deleted=False) -> list[str]:
     made = _build(project, path, form, deleted, notes)
     dictionary, title, width, levels, written = made
     _lost(levels, notes)
+    other = sum(r.get("_status") in ("deleted", "partial", "verified") for r in levels[0].rows) if project.format == "CSPro" else 0
+    if other:
+        notes.append(f"{other} questionnaires were deleted, verified or only partly finished. These files have no room to say so, so they're ordinary ones now. A CSPro database (.csdb) can hold that.")
     if written and written._rows:
         notes.append("Notes that interviewers wrote were left out. A CSPro database (.csdb) can hold them.")
     lines = []
     repeated = {id(r): _children(r) for level in levels for r in level.records if r.form is not level.form}
+    last = [None] * len(levels)
     for _, nodes in _nodes(levels):
         for n, k, above in nodes:
             level = levels[n]
+            mine = [i.texts[0][k] for i in level.ids]
+            if mine == last[n]:
+                raise FileError(f"Two records in a row in {level.form.name} have the same IDs ({' '.join(s.strip() for s in mine)}), and CSPro's text files would run them together. A CSPro database (.csdb) can hold both.")
+            last[n:] = [mine, *[None] * (len(levels) - n - 1)]
             ids = "".join(i.texts[0][j] for lv, j in zip(levels, [*above, k]) for i in lv.ids)
             ids += " " * sum(i.length for lv in levels[n + 1 :] for i in lv.ids)
             own = level.rows[k].get(level.form.id_column)
@@ -1024,6 +1050,9 @@ CREATE INDEX `binary-sync-history-archive-sync-history-id` ON `binary-sync-histo
 """
 
 
+_PARTIAL = ["partial_save_mode", "partial_save_field_name", "partial_save_level_key", "partial_save_record_occurrence", "partial_save_item_occurrence", "partial_save_subitem_occurrence"]
+
+
 def _write_database(project, path: Path, form, deleted) -> list[str]:
     notes: list[str] = []
     dictionary, title, width, levels, written = _build(project, path, form, deleted, notes)
@@ -1052,7 +1081,7 @@ def _write_database(project, path: Path, form, deleted) -> list[str]:
             for r in level.records:
                 table(r.name.lower(), f"level-{n}-id", "INTEGER", r.items, r.maximum > 1, f"level-{n}")
         repeated = {id(r): _children(r) for level in levels for r in level.records if r.form is not level.form}
-        last, used = Counter(), {}
+        last, used, details = Counter(), {}, getattr(project, "case_details", {})
 
         def answers(items, j):
             return [_stored(i, vs[j], ts[j]) for i in items for vs, ts in zip(i.values, i.texts)]
@@ -1064,8 +1093,14 @@ def _write_database(project, path: Path, form, deleted) -> list[str]:
                 case = str(uuid.uuid4())
             used[case] = row
             status = row.get("_status")
-            db.execute("INSERT INTO cases (id, `key`, label, questionnaire, last_modified_revision, deleted, file_order, verified, partial_save_mode) VALUES (?, ?, '', '', 1, ?, ?, ?, ?)",
-                       [case, "".join(i.texts[0][k] for i in levels[0].ids), status == "deleted", k + 1, status == "verified", "add" if status == "partial" else None])
+            was = details.get(case, {})
+            partial = [was.get(x) for x in _PARTIAL]
+            if status == "partial":
+                partial[0] = partial[0] or "add"
+            elif status != "deleted":
+                partial = [None] * len(partial)
+            db.execute(f"INSERT INTO cases (id, `key`, label, questionnaire, last_modified_revision, deleted, file_order, verified, {', '.join(_PARTIAL)}) VALUES (?, ?, ?, '', 1, ?, ?, ?{', ?' * len(_PARTIAL)})",
+                       [case, "".join(i.texts[0][k] for i in levels[0].ids), was.get("label") or "", status == "deleted", k + 1, status == "verified" or status != "normal" and bool(was.get("verified")), *partial])
             db.execute("INSERT INTO vector_clock VALUES (?, 'epifiles', 1)", [case])
             above, occ = {0: case}, Counter()
             for n, j, _ in nodes:
@@ -1086,7 +1121,7 @@ def _write_database(project, path: Path, form, deleted) -> list[str]:
             cases = {row.get(levels[0].form.id_column): case for case, row in used.items()}
             for w in written._rows:
                 if w["_parent"] in cases:
-                    db.execute("INSERT INTO notes VALUES (?, ?, '', 0, 0, 0, ?, ?, ?)", [cases[w["_parent"]], w["field_name"] or "", w["content"] or "", w["operator_id"] or "", w["modified_time"] or 0])
+                    db.execute("INSERT INTO notes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [cases[w["_parent"]], w["field_name"] or "", w.get("level_key") or "", *(int(w.get(k) or 0) for k, _ in _NOTE_PLACES[1:]), w["content"] or "", w["operator_id"] or "", w["modified_time"] or 0])
         db.commit()
     return notes
 

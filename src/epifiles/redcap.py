@@ -40,15 +40,25 @@ class RedcapForm(Form):
         self.problems = list(self.notes)
         out, odd = [], {}
         asked = [f for f in self.fields if f.has_answer]
+        listed = {f.name: {c.value for c in f.details["choices"]} for f in asked if f.details.get("choices")}
+        # A record's ID can be a number that starts with zeros, which have to stay
+        ids = {f.name for f in asked if f.type == "number" and all(a.get(f.name, "") in ("", key[0]) for key, (_, a) in self._entries.items())
+               and any((v := number(a.get(f.name, ""))) is not None and saving.digits(v) != a[f.name] for _, a in self._entries.values())}
+        unlisted = {}
         for (record, event, instance), (group, answers) in self._entries.items():
             row = {"_record": record, "_event": event, "_instance": instance, "_group": group}
             for f in asked:
-                row[f.name], understood = _answer(f, answers.get(f.name, ""), self._missing)
+                s = answers.get(f.name, "")
+                row[f.name], understood = (s or None, True) if f.name in ids else _answer(f, s, self._missing)
+                if s and f.name in listed and s not in listed[f.name] and s not in self._missing:
+                    unlisted.setdefault(f.name, []).append(record)
                 if not understood:
                     odd.setdefault(f.name, []).append(record)
             out.append(row)
         for name, where in odd.items():
             self.problems.append(f"{name} has {len(where)} answers that don't fit its type, left as text. The first is in record {where[0]}.")
+        for name, where in unlisted.items():
+            self.problems.append(f"{name} has {len(where)} answers that aren't in its list. The first is in record {where[0]}.")
         return out
 
 
@@ -127,7 +137,8 @@ def _from_xml(root, path) -> Project:
     repeats = {(r.get("UniqueEventName"), r.get("RepeatInstrument")) for r in root.iter("RepeatingInstrument")}
     repeating_events = {r.get("UniqueEventName") for r in root.iter("RepeatingEvent")}
     project.repeating_events = repeating_events
-    unknown = set()
+    unknown, lost = set(), {}
+    asked = {name: {f.name for f in form.fields} for name, form in forms.items()}
     for subject in root.iterfind("ClinicalData/SubjectData"):
         record, group, filled = subject.get("SubjectKey"), None, []
         for parent in (subject, *subject.iterfind("StudyEventData")):
@@ -144,12 +155,16 @@ def _from_xml(root, path) -> Project:
                 for i in entry.iter("ItemDataBase64Binary"):
                     answers[i.get("ItemOID")] = i.get("DocName") or "file"
                 group = answers.pop("redcap_data_access_group", "") or group
+                for name in [n for n, v in answers.items() if v and n not in asked[entry.get("FormOID")] and n not in _FIXED]:
+                    lost.setdefault(entry.get("FormOID"), {})[name] = None
                 filled.append((form, (record, event, int(instance) if instance else None), answers))
         for form, key, answers in filled:
             before = form._entries.setdefault(key, (group, {}))[1]
             if before.keys() & answers.keys():
                 raise FileError(f"{path.name} has two sets of answers for {form.name} in record {key[0]}, and nothing to tell them apart.")
             before.update(answers)
+    for name, items in lost.items():
+        forms[name].notes.append(f"{path.name} has answers to questions that it doesn't describe, which were left out: {', '.join(items)}.")
     if unknown:
         raise FileError(f"{path.name} has answers for instruments it doesn't describe: {', '.join(sorted(map(str, unknown)))}.")
     return project
@@ -230,11 +245,15 @@ def read_csv(path, dictionary, encoding: str | None = None) -> Project:
     if not set(names) & known - {key, *_FIXED}:
         raise FileError(f"{path.name} doesn't match {dictionary.name}. Export the raw data, not the labels.")
     project.repeating_events = set()
+    filled, empty = set(), {}
     for row in rows:
         row = dict(zip(names, row))
         repeated, instance = row.get("redcap_repeat_instrument"), row.get("redcap_repeat_instance")
         if instance and not repeated:
             project.repeating_events.add(row.get("redcap_event_name"))
+        if repeated and all(repeated != form.name for form in project.forms):
+            raise FileError(f"{path.name} has answers for an instrument that {dictionary.name} doesn't describe: {repeated}. Export the raw data, not the labels.")
+        kept = False
         for n, form in enumerate(project.forms):
             answers = {f.name: row[f.name] for f in form.fields if f.name in row}
             ticks = {f.name for f in form.fields if f.type == "checkbox"}
@@ -246,7 +265,19 @@ def read_csv(path, dictionary, encoding: str | None = None) -> Project:
                     count = int(instance) if instance else None
                 except ValueError:
                     raise FileError(f"{path.name} has a repeat number that isn't a number: {instance}.") from None
-                form._entries[row[key], row.get("redcap_event_name") or None, count] = (row.get("redcap_data_access_group") or None, answers)
+                at, kept = (row[key], row.get("redcap_event_name") or None, count), True
+                if used and (form.name, at) in filled:
+                    raise FileError(f"{path.name} has two sets of answers for {form.name} in record {row[key]}, and nothing to tell them apart.")
+                if used or at not in form._entries:
+                    form._entries[at] = (row.get("redcap_data_access_group") or None, answers)
+                if used:
+                    filled.add((form.name, at))
+        if not kept:
+            empty.setdefault(row[key], (row, {f.name: row[f.name] for f in project.forms[0].fields if f.name in row}))
+    known_records = {at[0] for form in project.forms for at in form._entries}
+    for record, (row, answers) in empty.items():  # nobody has answered anything, but the record is there
+        if record not in known_records:
+            project.forms[0]._entries[record, row.get("redcap_event_name") or None, None] = (row.get("redcap_data_access_group") or None, answers)
     if extra:
         for form in project.forms[:1]:
             form.notes.append(f"{path.name} has columns that {dictionary.name} doesn't describe, which were left out: " + ", ".join(extra))
@@ -304,7 +335,7 @@ def _same(project, tables, notes):
     repeating = getattr(project, "repeating_events", set())
     described, asked, rows, grouped = [], [], {}, False
     key = next((f.name for f in tables[0].fields if f.has_answer and not f.name.startswith("redcap_") and f.name != f"{tables[0].name}_timestamp"), None)
-    if key is None or any(r[key] is not None and saving.code_text(r[key]) != str(r["_record"]) for r in tables[0]._rows):
+    if key is None or tables[0]._rows and all(r[key] is None for r in tables[0]._rows) or any(r[key] is not None and saving.code_text(r[key]) != str(r["_record"]) for r in tables[0]._rows):
         key = "record_id"  # the instrument that has the ID isn't there
         while any(f.name == key for t in tables for f in t.fields):
             key += "_"
@@ -319,6 +350,8 @@ def _same(project, tables, notes):
                 notes.append(f"{f.name} got its answers from a query, which can't be put in by hand, so it has the answers themselves.")
             if f.has_answer:
                 asked.append(f.name)
+            if kind == "file":
+                _no_files(t, f.name, [r[f.name] for r in t._rows], notes)
             if f.name in (f"{t.name}_complete", f"{t.name}_timestamp", "redcap_survey_identifier"):
                 continue
             name, prompt, options = f.name, f.prompt, " | ".join(f"{c.value}, {_label(c.label)}" for c in t.choices(f.name)) if f.has_answer else ""
@@ -331,7 +364,7 @@ def _same(project, tables, notes):
                 options = d.get("Options") or " | ".join(f"{x.name.partition('___')[2]}, {_label(x.prompt.rpartition(': ')[2])}" for x in t.fields if x.name.startswith(name + "___"))
             more = {h: d.get(k) for h, k in (("Section Header", "SectionHeader"), ("Field Note", "FieldNote"), ("Identifier?", "Identifier"), ("Branching Logic (Show field only if...)", "BranchingLogic"), ("Custom Alignment", "CustomAlignment"),
                                              ("Question Number (surveys only)", "QuestionNumber"), ("Matrix Group Name", "MatrixGroupName"), ("Matrix Ranking?", "MatrixRanking"), ("Field Annotation", "FieldAnnotation"))}
-            validation = d.get("validation", "") if kind == "text" else ""
+            validation = d.get("validation", "") if kind in ("text", "slider", "file", "dropdown") else ""
             described.append(_row(name, t.name, kind, prompt, **more, **{"Choices, Calculations, OR Slider Labels": d.get("Calculation") or d.get("SliderLabels") or options, "Text Validation Type OR Show Slider Number": {"int": "integer", "float": "number"}.get(validation, validation),
                                                                        "Text Validation Min": f.lower, "Text Validation Max": f.upper, "Required Field?": "y" if f.required else ""}))
         for r in t._rows:
@@ -348,6 +381,11 @@ def _same(project, tables, notes):
     rows = list(rows.values())
     fixed = [h for h in _FIXED[:3] if any(r[h] or h == _FIXED[1] and r[_FIXED[2]] for r in rows)] + (["redcap_data_access_group"] if grouped else [])
     return described, [key, *fixed, *(n for n in dict.fromkeys(asked) if n != key)], rows
+
+
+def _no_files(t, name, values, notes):
+    if any(v is not None for v in values):
+        notes.append(f"{name} in {t.name} has the names of files, but not the files. REDCap doesn't take those with the records, so they have to be put in by hand.")
 
 
 def _label(s) -> str:
@@ -403,6 +441,8 @@ def _new(project, path, form, tables, notes):
             prompt = " ".join((f.prompt or "").split()) or ("" if c.kind == "label" else c.name)
             more = {"Required Field?": "y"} if f.required else {}
             missing |= any(x.missing for x in c.choices)
+            if f.type == "file":
+                _no_files(t, c.name, c.values, notes)
             if f.type == "choices" and c.choices:
                 listed, now = saving.coded(c, t, "A-Za-z0-9_", "REDCap", notes, many=True)
                 described.append(_row(name, instrument, "checkbox", prompt, **more, **{"Choices, Calculations, OR Slider Labels": " | ".join(f"{a}, {_label(b)}" for a, b in listed)}))
