@@ -341,7 +341,7 @@ def test_a_list_of_r_tables(tmp_path):
 def test_limits_on_dates(tmp_path):
     p = one([F("d", "date", lower="2020-02-01"), F("e", "date", lower="1/2/2020"), F("n", "number", upper="9")], [{"d": date(2021, 1, 1), "e": date(2021, 1, 1), "n": 3}])
     q, notes = again(p, tmp_path / "a.db")
-    assert [(f.lower, f.upper) for f in q.forms[0].fields] == [("01-02-2020", "31-12-9999"), (None, None), (None, "9")] and q.forms[0]["d"].pattern == "DD-MM-YYYY"
+    assert [(f.lower, f.upper) for f in q.forms[0].fields] == [("01-02-2020", "31-12-9999"), (None, None), ("-999999999999999", "9")] and q.forms[0]["d"].pattern == "DD-MM-YYYY"
     assert [n for n in notes if "highest" in n][0].endswith(": e.")
     q, notes = again(p, tmp_path / "a.csv", "redcap", ".dictionary.csv")
     assert [(f.lower, f.upper) for f in q.forms[0].fields if f.name in "den"] == [("2020-02-01", None), (None, None), (None, "9")]

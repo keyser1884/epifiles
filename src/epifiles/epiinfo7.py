@@ -43,6 +43,9 @@ class _SQLiteFile:
             return [dict(r) for r in c.execute('select * from "{}"'.format(self._lower[table.lower()].replace('"', '""')))]
 
 
+SAVED = ("FirstSaveLogonName", "FirstSaveTime", "LastSaveLogonName", "LastSaveTime")
+
+
 class Form(BaseForm):
     """A form, which Epi Info also calls a view."""
 
@@ -133,8 +136,22 @@ class Form(BaseForm):
     def _grid_columns(self, name: str) -> list[str]:
         return [c["Name"] for c in self._project._grid_columns(self[name].details["FieldId"])]
 
+    def _grid_fields(self, name: str) -> list[Field]:
+        out = []
+        for c in self._project._grid_columns(self[name].details["FieldId"]):
+            f = _field({**c, "PromptText": c.get("Text") if c.get("Text") != c["Name"] else ""}, {}, {})
+            f.page, listed = 1, self._list(f)
+            f.details = {**{k: c[k] for k in ("Width", "Sort") if c.get(k)}, **({"choices": listed} if listed else {})}
+            out.append(f)
+        return out
+
     def choices(self, name: str) -> list[Choice]:
         f = self[name]
+        if f.type == "option":  # the answer is the position of the one that was picked
+            return [Choice(n, s) for n, s in enumerate(f.members)]
+        return self._list(f)
+
+    def _list(self, f: Field) -> list[Choice]:
         if not f.choices_table or f.choices_table not in self._project._db:
             return []
         rows = self._project._db.rows(f.choices_table)
@@ -194,6 +211,19 @@ class Project(BaseProject):
         """Records that data entry linked to each other, such as who infected whom, by GlobalRecordId."""
         names = {v["ViewId"]: v["Name"] for v in self._db.rows("metaViews")}
         return [{"from_form": names.get(k["FromViewId"]), "from": _key(k["FromRecordGuid"]), "to_form": names.get(k["ToViewId"]), "to": _key(k["ToRecordGuid"])} for k in self._db.rows("metaLinks")] if "metaLinks" in self._db else []
+
+    @property
+    def other_tables(self) -> list[str]:
+        """Tables that don't belong to a form, such as ones imported for analysis. Those whose names start with code are lists of answers."""
+        used = {f.choices_table.lower() for form in self.forms for f in form.fields if f.choices_table}
+        used |= {str(c.get("SourceTableName") or "").lower() for c in (self._db.rows("metaGridColumns") if "metaGridColumns" in self._db else [])}
+        for form in self.forms:
+            used |= {form.name.lower(), *(f"{form.name}{p}".lower() for p in form._page_ids), *(f"{form.name}{form._page_ids[f.page - 1]}{f.name}".lower() for f in form.fields if f.type == "grid" and f.page)}
+        return [t for t in self.tables if t.lower() not in used and not t.lower().startswith(("code", "meta", "msys", "sqlite_", "~", "usys"))]
+
+    @property
+    def says_who_saved(self) -> bool:
+        return any(v not in (None, "") for form in self.forms if form.has_records for r in self._db.rows(form.name) for k, v in r.items() if k.lower() in {s.lower() for s in SAVED})
 
     def _grid_columns(self, field_id):
         rows = [c for c in self._db.rows("metaGridColumns") if c["FieldId"] == field_id and c["FieldTypeId"] not in _SYSTEM]

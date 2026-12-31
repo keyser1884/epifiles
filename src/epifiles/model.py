@@ -207,6 +207,9 @@ class Form:
         """A grid's columns and the types of their answers."""
         return []
 
+    def _grid_fields(self, name: str) -> list[Field]:
+        return [Field(c, "", kind, 1) for c, kind in self._grid_kinds(name)]
+
     def _columns(self) -> list[str]:
         return [*self.key_columns, *(f.name for n in range(1, len(self.pages) + 1) for f in self.fields if f.page == n and f.has_answer)]
 
@@ -271,7 +274,7 @@ class Project:
                         name += "_"
                     names.add(name)
                     f.related_form = name
-                    out.append(Form(name, [Field(c, "", kind, 1) for c, kind in form._grid_kinds(f.name)], None, "", form.name, form.grid(f.name), ["FKEY"], None, "FKEY"))
+                    out.append(Form(name, form._grid_fields(f.name), None, "", form.name, form.grid(f.name), ["FKEY"], None, "FKEY"))
         return out
 
     def link_grids(self):

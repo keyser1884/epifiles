@@ -16,10 +16,11 @@ from xml.sax.saxutils import escape, quoteattr
 from . import aes, datapackage, epiinfo7
 from .epiinfo7 import TYPES
 from .epiinfo7_tables import RESERVED, ROWS, TABLES
-from .model import Field, FileError, Form
-from .saving import Column, as_text, code_text, columns, exact, finite, iso_day, limits, mark_of, only_order, parents, rename
+from .model import Field, FileError, Form, number
+from .saving import Column, as_text, code_text, columns, digits, exact, finite, iso_day, limits, mark_of, only_order, parents, rename
 
 _CODES = {v: k for k, v in TYPES.items()}
+_PHONE = _CODES["phone"]
 _KINDS = {"number": 5, "date": 7, "time": 8, "datetime": 9, "yes/no": 11, "text": 1, "bytes": 14}
 _FITS = {5: "number", 7: "date", 8: "time", 9: "datetime", 10: "yes/no", 11: "yes/no", 12: "number", 14: "bytes"}
 _SPACE = uuid.UUID("5d3c1f0a-7a0f-5e0e-9d43-0b2f1e8a7c55")  # so that the same record always gets the same ID
@@ -29,6 +30,7 @@ _SAME = """UniqueId ControlFontFamily ControlFontStyle ControlFontSize ControlTo
 PromptFontSize PromptTopPositionPercentage PromptLeftPositionPercentage ShouldRepeatLast IsRequired IsReadOnly IsEncrypted ShouldRetainImageSize MaxLength Lower Upper Pattern ShowTextOnRight CheckCodeBefore CheckCodeAfter Sort List
 BackgroundColor""".split()
 _PATTERNS = {7: "DD-MM-YYYY", 8: "HH:MM:SS", 9: "DD-MM-YYYY HH:MM:SS"}
+_DIGITS = 10**15 - 1  # the longest whole number Epi Info shows in full
 _BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
@@ -72,7 +74,7 @@ def _prepare(project, deleted: bool, notes: list[str]) -> list[_View]:
     grids = {k: t for k, t in grids.items() if any(x.name == k for x in tables)}
     above = parents(tables)
     taken = {t.name.upper() for t in tables if ours[id(t)]}  # Epi Info finds the forms in a package by name, so its own keep theirs
-    names = [t.name if ours[id(t)] else rename([Column(t.name, None, "", [], [])], 40, notes, "Epi Info", taken=taken, reserved=RESERVED)[0] for t in tables]
+    names = [t.name if ours[id(t)] or t.name in grids else rename([Column(t.name, None, "", [], [])], 40, notes, "Epi Info", taken=taken, reserved=RESERVED)[0] for t in tables]
     views, keys = {}, {}
 
     def make(t: Form):
@@ -136,15 +138,20 @@ def _items(t: Form, v: _View, ours: bool, notes: list[str]):
         if column and not only_order(t, column) and any(r[column] is not None and not _guid(r[column]) for r in t._rows):
             system.discard(column)  # IDs that mean something become a question, as Epi Info's own have to be GUIDs
     t.key_columns = [k for k in t.key_columns if k not in system]
-    cols = {c.name: c for c in exact(finite(columns(t, notes, pictures=True), t, notes), t, notes, "Epi Info")}
+    cols = {c.name: c for c in exact(finite(columns(t, notes, pictures=True), t, notes), t, notes, "Epi Info", 2**53 if ours else _DIGITS)}
     if not ours:
+        fine = [c.name for c in cols.values() if c.kind == "number" and any(isinstance(x, float) and len(digits(x).strip("-0").replace(".", "").lstrip("0")) > 15 for x in c.values)]
+        if fine:
+            notes.append(f"These in {t.name} have numbers with more than 15 digits. They're all there, but Epi Info rounds them if someone changes the record: {', '.join(fine)}.")
         limits(list(cols.values()), t, notes, "Epi Info", dates=True)
     kept = [cols[k] for k in t.key_columns if k in cols] + [cols.get(f.name) or Column(f.name, f, "none", [], []) for f in t.fields if f.name in cols or not f.has_answer]
-    names = rename(kept, 64, notes, "Epi Info", taken=set() if ours else {"PAGE"}, plain=False, reserved=_SYSTEM if ours else RESERVED, form=t.name)
+    own = {id(c) for c in kept if "FieldTypeId" in c.field.details}  # check code uses these names
+    others = iter(rename([c for c in kept if id(c) not in own], 64, notes, "Epi Info", taken={c.name.upper() for c in kept if id(c) in own} if ours else {"PAGE"}, plain=False, reserved=_SYSTEM if ours else RESERVED, form=t.name))
+    names = [c.name if id(c) in own else next(others) for c in kept]
     now = {c.name: name for c, name in zip(kept, names)}
     pages: dict[int, list[_Item]] = {n: [] for n in range(1, len(t.pages) + 1)}
     for c, name in zip(kept, names):
-        if c.kind == "none" and not c.field.prompt and c.field.type in ("label", "group"):
+        if not ours and c.kind == "none" and not c.field.prompt and c.field.type in ("label", "group"):
             continue
         pages.setdefault(c.field.page or 1, []).append(_item(c, name, t, ours, notes))
         pages[c.field.page or 1][-1].members = [now[m] for m in c.field.members if m in now]
@@ -172,6 +179,9 @@ def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str], in_grid: 
     code = f.details.get("FieldTypeId") if ours else _CODES.get(f.type)
     if f.type == "option" and not ours:
         code = None  # Epi Info's own stores the position of the answer instead of the answer
+    if ours and code == 12 and all(x is None for x in c.values):
+        i.code = 12
+        return i
     fits = code is not None and _FITS.get(code, "text") == c.kind
     if c.choices and c.kind in ("number", "text") and not (fits and code == 12):
         texts = [code_text(x.value) for x in c.choices]
@@ -199,7 +209,7 @@ def _item(c: Column, name: str, t: Form, ours: bool, notes: list[str], in_grid: 
     elif long and not (ours and fits):
         i.code = 4
     elif fits and code not in (15, 16, 17, 18, 19, 20, 21, 27):
-        i.code = code
+        i.code = 1 if code == _PHONE and any(isinstance(x, str) and len(x) > 20 for x in c.values) else code  # a phone number is cut to 20 characters
     else:
         i.code = _KINDS[c.kind]
         if i.code == 11 and f.type == "checkbox":
@@ -224,7 +234,14 @@ def _stored(i: _Item, v):
     return re.sub(r"[\ud800-\udfff]", "\ufffd", as_text(v))
 
 
-_COLUMN = {5: "double", 12: "INTEGER", 10: "yesno", 11: "INTEGER", 7: "TEXT", 8: "TEXT", 9: "TEXT", 4: "TEXT", 14: "BLOB"}
+_COLUMN = {5: "double", 12: "INTEGER", 10: "yesno", 11: "tinyint", 7: "TEXT", 8: "TEXT", 9: "TEXT", 4: "TEXT", 14: "BLOB"}
+
+
+def _column(i: _Item) -> str:
+    """Epi Info takes these at their word: it won't open a record with an answer longer than its column, and only treats a tinyint as yes or no."""
+    return _COLUMN.get(i.code) or ("TEXT" if any(isinstance(v, str) and len(v) > 255 for v in i.values) else "text(255)")
+
+
 _SYSTEM = {"GLOBALRECORDID", "RECSTATUS", "FKEY", "UNIQUEKEY", "UNIQUEROWID"}
 _quote = lambda s: "[" + s.replace("]", "]]") + "]"  # noqa: E731
 
@@ -283,6 +300,13 @@ def _links(c, project, views, notes):
 def _look(c, project, views):
     """The size of an Epi Info form's pages, and the pictures behind them."""
     db, forms = project._db, {f.name: f for f in project.forms}
+    for v in views:
+        if v.ids and v.form.name in forms and v.form.name in db:
+            for r in db.rows(v.form.name):
+                r = {k.lower(): x for k, x in r.items()}
+                given = [r.get(k.lower()) for k in epiinfo7.SAVED]
+                if any(given) and epiinfo7._key(r.get("globalrecordid")) in v.known:
+                    c.execute(f"update {_quote(v.name)} set {', '.join(f'{k} = ?' for k in epiinfo7.SAVED)} where GlobalRecordId = ?", [*(x.isoformat(" ") if isinstance(x, datetime) else x for x in given), v.known[epiinfo7._key(r["globalrecordid"])]])
     for v in db.rows("metaViews"):
         made = next((x for x in views if x.form.name == v["Name"]), None)
         for k in ("Width", "Height", "Orientation", "LabelAlign"):
@@ -345,7 +369,7 @@ class _Writer:
                         child = next((x for x in self.views if x.form.name == i.field.related_form), None)
                         if child is None:
                             continue
-                        row.update(RelatedViewId=ids[id(child)], RelateCondition=i.field.details.get("RelateCondition") or "", ShouldReturnToParent=1)
+                        row.update(RelatedViewId=ids[id(child)], RelateCondition=i.field.details.get("RelateCondition") or "", ShouldReturnToParent=int(bool(i.field.details.get("ShouldReturnToParent"))))  # with it, only the first related record can be reached
                     made = self.insert("metaFields", **row, Name=i.name, PromptText=i.field.prompt, DataTableName=v.name, FieldTypeId=i.code, ViewId=view, PageId=page_ids[id(v), k])
                     if "FieldId" in i.field.details:
                         field_ids[v.form.name, i.field.details["FieldId"]] = made
@@ -388,7 +412,10 @@ class _Writer:
         if i.code in (1, 3, 4):
             out.update(MaxLength=0, IsEncrypted=0)
         if i.code == 5:
-            out.update(Lower=i.field.lower or "", Upper=i.field.upper or "", Pattern="")
+            low, high = (x if number(x or "") is not None else "" for x in (i.field.lower, i.field.upper))
+            if low or high:  # Epi Info ignores one without the other
+                low, high = low or "-999999999999999", high or "999999999999999"
+            out.update(Lower=low, Upper=high, Pattern="")
         return out
 
     def choices(self, v: _View, i: _Item) -> dict:
@@ -401,24 +428,28 @@ class _Writer:
                 name = f"{base}{n}"
             self.tables.add(name.lower())
             self.lists[same] = name, i.name
-            self.c.execute(f"create table {_quote(name)} ({_quote(i.name)} text(255) not null)")
+            self.c.execute(f"create table {_quote(name)} ({_quote(i.name)} {'TEXT' if any(len(s) > 255 for s in i.choices) else 'text(255)'} not null)")
             self.c.executemany(f"insert into {_quote(name)} values (?)", [(s,) for s in i.choices])
         table, column = self.lists[same]
-        return {"SourceTableName": table, "CodeColumnName": column if i.code == 17 else None, "TextColumnName": column, "Sort": 0, "IsExclusiveTable": 0}
+        return {"SourceTableName": table, "CodeColumnName": column if i.code == 17 else None, "TextColumnName": column, "Sort": int(bool(i.field.details.get("Sort"))), "IsExclusiveTable": 0}
 
     def answers(self, v: _View, table: str, items: list[_Item]):
         items = [i for i in items if i.values or i.code not in (2, 13, 15, 16, 20, 21)]
-        self.c.execute(f"create table {_quote(table)} (GlobalRecordId TEXT(255) primary key not null" + "".join(f", {_quote(i.name)} {_COLUMN.get(i.code, 'text(255)')}" for i in items) + ")")
+        self.c.execute(f"create table {_quote(table)} (GlobalRecordId TEXT(255) primary key not null" + "".join(f", {_quote(i.name)} {_column(i)}" for i in items) + ")")
         self.c.executemany(f"insert into {_quote(table)} values (?{',?' * len(items)})", [(key, *(_stored(i, i.values[n]) for i in items)) for n, key in enumerate(v.ids)])
 
     def grid(self, i: _Item, made: int, table: str):
         g = i.grid
-        items = g.pages[0][1]
+        items, looks = g.pages[0][1], {}
+        for x in items:
+            f = x.field
+            looks[x.name] = {"Text": (f.prompt or x.name)[:64], "ShouldRepeatLast": int(f.repeat_last), "IsRequired": int(f.required), "IsReadOnly": int(f.read_only), "Width": f.details.get("Width") or 100, "Size": 255 if x.code == 1 else 0,
+                             "Pattern": f.pattern if x.code in (5, 6, 7, 8, 9) else None, "Lower": f.lower, "Upper": f.upper, **(self.choices(i.grid, x) if x.choices else {})}
         for n, (name, code) in enumerate([("UniqueRowId", 28), ("RECSTATUS", 22), ("GlobalRecordId", 26), ("FKEY", 24), *((x.name, x.code) for x in items)]):
-            self.insert("metaGridColumns", Name=name, Position=n, Text=next((x.field.prompt or name for x in items if x.name == name), name)[:64], ShouldRepeatLast=0, IsRequired=0, IsReadOnly=0, Width=100, Size=255 if code == 1 else 0, FieldId=made, FieldTypeId=code)
+            self.insert("metaGridColumns", Name=name, Position=n, FieldId=made, FieldTypeId=code, **looks.get(name, {"Text": name, "ShouldRepeatLast": 0, "IsRequired": 0, "IsReadOnly": 0, "Width": 100, "Size": 0}))
         if not table:
             return
-        self.c.execute(f"create table {_quote(table)} (UniqueKey INTEGER primary key not null, UniqueRowId TEXT(255), GlobalRecordId TEXT(255), RECSTATUS smallint not null default 1, FKEY TEXT(255)" + "".join(f", {_quote(x.name)} {_COLUMN.get(x.code, 'text(255)')}" for x in items) + ")")
+        self.c.execute(f"create table {_quote(table)} (UniqueKey INTEGER primary key not null, UniqueRowId TEXT(255), GlobalRecordId TEXT(255), RECSTATUS smallint not null default 1, FKEY TEXT(255)" + "".join(f", {_quote(x.name)} {_column(x)}" for x in items) + ")")
         self.c.executemany(f"insert into {_quote(table)} values (?,?,?,1,?{',?' * len(items)})", [(n + 1, key, key, g.above[n], *(_stored(x, x.values[n]) for x in items)) for n, key in enumerate(g.ids)])
 
 

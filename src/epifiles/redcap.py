@@ -96,6 +96,8 @@ def _field(name, prompt, kind, validation, choices, **more) -> Field:
     details = {"kind": kind, "validation": v, **more.pop("details", {})}
     if choices and shape not in ("checkbox", "yes/no"):
         details["choices"] = [Choice(c, label) for c, label in choices]
+    if "comma" in v:
+        more.update({k: more[k].replace(",", ".") for k in ("lower", "upper") if more.get(k)})
     return Field(name=name, prompt=prompt, type=shape, page=1, details=details, **more)
 
 
@@ -364,9 +366,10 @@ def _same(project, tables, notes):
                 options = d.get("Options") or " | ".join(f"{x.name.partition('___')[2]}, {_label(x.prompt.rpartition(': ')[2])}" for x in t.fields if x.name.startswith(name + "___"))
             more = {h: d.get(k) for h, k in (("Section Header", "SectionHeader"), ("Field Note", "FieldNote"), ("Identifier?", "Identifier"), ("Branching Logic (Show field only if...)", "BranchingLogic"), ("Custom Alignment", "CustomAlignment"),
                                              ("Question Number (surveys only)", "QuestionNumber"), ("Matrix Group Name", "MatrixGroupName"), ("Matrix Ranking?", "MatrixRanking"), ("Field Annotation", "FieldAnnotation"))}
+            commas = lambda s: s.replace(".", ",") if s and "comma" in d.get("validation", "") else s  # noqa: E731, B023
             validation = d.get("validation", "") if kind in ("text", "slider", "file", "dropdown") else ""
             described.append(_row(name, t.name, kind, prompt, **more, **{"Choices, Calculations, OR Slider Labels": d.get("Calculation") or d.get("SliderLabels") or options, "Text Validation Type OR Show Slider Number": {"int": "integer", "float": "number"}.get(validation, validation),
-                                                                       "Text Validation Min": f.lower, "Text Validation Max": f.upper, "Required Field?": "y" if f.required else ""}))
+                                                                       "Text Validation Min": commas(f.lower), "Text Validation Max": commas(f.upper), "Required Field?": "y" if f.required else ""}))
         for r in t._rows:
             record, event, instance, group = (r[k] for k in t.key_columns)
             repeated = t.name if instance and event not in repeating else ""

@@ -91,7 +91,7 @@ def save(project, path, format: str | None = None, **more) -> list[str]:
             if f.name != path.name and (path.parent / f.name).exists() and not path.exists():
                 raise FileError(f"Saving {path.name} also writes {f.name}, and there's already a file called that. Choose another name.")
         for f in draft.iterdir():
-            if f.name != path.name and f.name not in beside and (path.parent / f.name).exists():
+            if f.stem != path.stem and (path.parent / f.name).exists():
                 notes.append(f"{f.name} was there already, and was replaced along with {path.name}.")
             os.replace(f, path.parent / f.name)
             beside.discard(f.name)
@@ -131,6 +131,11 @@ _NO_LIMITS = {"csv", "stata", "spss", "sas", "r", "dbase", "godata", "dhis2", "e
 def _general(project, format: str) -> list[str]:
     """What has to be said whichever writer it was."""
     notes = []
+    others = getattr(project, "other_tables", None)
+    if others:
+        notes.append(f"{len(others)} tables that don't belong to a form were left out: {', '.join(others[:5])}{'…' if len(others) > 5 else ''}.")
+    if format != "epiinfo7" and getattr(project, "says_who_saved", False):
+        notes.append("Who saved each record, and when, was left out.")
     if format not in ("json", "epiinfo7"):
         having = [f.name for f in project.forms if f.check_code]
         if having:
@@ -298,7 +303,7 @@ def iso_day(s) -> date | None:
 
 def limits(cols: list[Column], form: Form, notes: list[str], program: str, both: bool = False, dates: bool = False):
     """Says which questions have limits that a program can't be told about."""
-    lost = [c.name for c in cols if (c.field.lower or c.field.upper) and (c.kind != "number" or both and not (c.field.lower and c.field.upper))
+    lost = [c.name for c in cols if (c.field.lower or c.field.upper) and (c.kind != "number" or any(x and number(x) is None for x in (c.field.lower, c.field.upper)) or both and not (c.field.lower and c.field.upper))
             and not (dates and c.kind == "date" and all(x is None or iso_day(x) for x in (c.field.lower or None, c.field.upper or None)))]
     if lost:
         notes.append(f"The highest and lowest answers allowed weren't kept for these in {form.name}, because of how {program} stores them: {', '.join(lost)}.")
