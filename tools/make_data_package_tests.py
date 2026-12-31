@@ -20,7 +20,7 @@ def record(key, answers, **more):
 
 def form(name, pages, fields, body, parent=None):
     more = f' IsRelatedForm="True" ParentForm="{parent}" DescendantLevel="1"' if parent else ' IsRelatedForm="False"'
-    return f'<Form Name="{name}" Pages="{pages}"{more}><FieldMetadata>' + "".join(f'<FieldInfo Name="{n}" FieldType="{t}" Page="{p}" />' for n, t, p in fields) + f"</FieldMetadata><Data>{body}</Data></Form>"
+    return f'<Form Name="{name}" Pages="{pages}"{more}><FieldMetadata>' + "".join(f'<FieldInfo Name="{n}" FieldType="{t}" Page="{p - 1}" />' for n, t, p in fields) + f"</FieldMetadata><Data>{body}</Data></Form>"
 
 
 PACKAGE = '<DataPackage Version="7.2.6.0" Created="2024-03-01T09:00:00" Name="Invented" Id="99999999-9999-9999-9999-999999999999">' + form("Cases", 2, CASES, "".join([

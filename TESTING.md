@@ -4,7 +4,7 @@ For Access, Microsoft's own driver is the reference. This library reads all 2.4 
 
 On about 80 general Access databases from the [Jackcess](https://github.com/jahlborn/jackcess) and mdbtools projects, the only differences are in dates. The driver shifts dates before October 1582 and rounds half a second down. In both cases this library matches what Access itself shows. `tools/compare_with_access.py` repeats the comparison on any folder.
 
-The data package reader follows CDC's source code. It was tested on packages of invented records, encrypted with the same .NET classes that Epi Info uses, not on real ones. The one sample CDC publishes doesn't open with any password we could find. Epi Info 7.2.7.0, the last version CDC released, can't open these packages and makes ones that this library can't open, because it encrypts them with values that aren't in the published source.
+Data packages are checked against Epi Info 7.2.7.0. Four projects, with about 79,000 answers, were packaged by its code and opened by this library, and packaged by this library and imported by its code. Every answer was the same both ways. Epi Info encrypts packages with the password and two fixed values. Those in the version CDC released differ from those in its published source, and were read from the program. The one sample CDC publishes doesn't open with any password we tried.
 
 Microsoft's current driver can't open Access 97 files, so those are compared with the older Jet engine that comes with Windows. All 58,000 values in 14 files are the same.
 
@@ -24,7 +24,7 @@ Saving is tested by writing every sample in every format, reading it back and co
 
 - `.epx` files fit the schema that the EpiData Association publishes.
 - ODK forms are accepted by pyxform.
-- `.edp7` packages are opened by the .NET classes that Epi Info uses.
+- `.edp7` packages are imported by Epi Info, as above.
 - Stata, SPSS, SAS, R, Excel and dBase files are read the same way by other libraries.
 
 dBase 7's whole numbers are read as its documentation says, and were tested only on a file made to match it.

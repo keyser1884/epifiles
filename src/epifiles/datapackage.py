@@ -17,8 +17,9 @@ from .access import AccessFile
 from .model import Field, FileError, MOST_PAGES, PasswordError, Project, number, read_xml
 from .model import Form as BaseForm
 
-# Epi Info uses these unless the sender sets their own
-_SALT, _START, _ROUNDS = b"JrudNkxXEzUj3Ij9KhHfzlZyonwVW45b", b":!0wn4f#;FHy>Yi;", 4
+# Epi Info uses these unless the sender sets their own. They aren't secret, as every copy has them: the password is what protects a package
+_SALT, _START, _ROUNDS = b"42d2e2213dd54786b9Xz5a39yfQeoxnM", b"13FlUx_*)ivvfb82", 4  # the version CDC released
+_SOURCE = b"JrudNkxXEzUj3Ij9KhHfzlZyonwVW45b", b":!0wn4f#;FHy>Yi;"  # copies built from the source it published
 _MARK = b"[[EPIINFO7_DATAPACKAGE]]"
 _NAMES = {"Text": 1, "TextUppercase": 3, "Multiline": 4, "Number": 5, "PhoneNumber": 6, "Date": 7, "Time": 8, "DateTime": 9, "Checkbox": 10, "YesNo": 11, "Option": 12, "Image": 14, "Mirror": 15,
           "Grid": 16, "LegalValues": 17, "Codes": 18, "CommentLegal": 19, "GUID": 25, "List": 27}
@@ -96,7 +97,7 @@ def _kind(name) -> str:
 
 
 def _field(e) -> Field:
-    return Field(e.get("Name"), "", _kind(e.get("FieldType")), page=int(e.get("Page") or 1), details=dict(e.attrib))
+    return Field(e.get("Name"), "", _kind(e.get("FieldType")), page=int(e.get("Page") or 0) + 1, details=dict(e.attrib))
 
 
 def _answer(kind: str, s: str):
@@ -121,12 +122,17 @@ def read(path, password: str | None = None) -> Project:
     path = Path(path)
     if password is None:
         raise PasswordError(f"{path.name} has a password.")
-    key = hashlib.pbkdf2_hmac("sha1", password.encode(), _SALT, _ROUNDS, 32)
-    wrong = f"That isn't the password for {path.name}, or it was made by a version of Epi Info that CDC released, which this library can't open. Ask for the project itself instead."
-    try:
-        plain = aes.decrypt(path.read_bytes(), key, _START)
-    except ValueError:
-        raise PasswordError(wrong) from None
+    wrong = f"That isn't the password for {path.name}, or whoever made it changed Epi Info's encryption settings."
+    locked = path.read_bytes()
+    for salt, start in ((_SALT, _START), _SOURCE):
+        try:
+            plain = aes.decrypt(locked, hashlib.pbkdf2_hmac("sha1", password.encode(), salt, _ROUNDS, 32), start)
+        except ValueError:
+            continue
+        if plain.startswith((_MARK, b"\x1f\x8b")):
+            break
+    else:
+        raise PasswordError(wrong)
     damaged = FileError(f"{path.name} is damaged, or holds something this library doesn't know.")
     if plain.startswith(_MARK):
         try:
@@ -134,10 +140,8 @@ def read(path, password: str | None = None) -> Project:
             data = data.decode("utf-16-le").encode("utf-8", "replace")
         except ValueError as e:
             raise e if isinstance(e, FileError) else damaged from None
-    elif plain.startswith(b"\x1f\x8b"):
-        data = _unzip(plain, path)
     else:
-        raise PasswordError(wrong)
+        data = _unzip(plain, path)
     if data[4:19] in (b"Standard Jet DB", b"Standard ACE DB"):
         return epiinfo7.Project(path, db=AccessFile(path, data=data))
     data = re.sub(rb"&#x(?:[0-8BCEF]|1[0-9A-F]);", b"", data)  # control characters, which XML doesn't allow

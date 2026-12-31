@@ -52,9 +52,7 @@ Saving replaces a file of the same name, along with the ones that go with it: th
 
 On the command line, passwords are asked for, or taken from the environment variable `EPIFILES_PASSWORD`.
 
-Epi Info 7.2.7.0 opens and edits the projects this makes. Nothing has been opened in EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves, so check the first one you make. [TESTING.md](TESTING.md) says what has been checked. Other versions of Epi Info 7 may refuse a project. A `.prj` file has an encrypted line, written here with the key in CDC's published source, and some of their released versions use another. If yours won't open the project, create an empty one of the same name in Epi Info, choosing SQLite, and save over it. The line that Epi Info wrote is then kept.
-
-Data packages (`.edp7`) are different. They only work with copies of Epi Info built from CDC's published source. The version CDC released encrypts them with values it hasn't published, so it can't open the ones made here, and this library can't open the ones it makes. Send the project instead.
+Epi Info 7.2.7.0 opens and edits the projects this makes, and imports its data packages. Packages are written for the version CDC released, so a copy built from the published source can't open them, though this library opens both kinds. Nothing has been opened in EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves, so check the first one you make. [TESTING.md](TESTING.md) says what has been checked. Other versions of Epi Info 7 may refuse a project. A `.prj` file has an encrypted line, written here with the key in CDC's published source, and some of their released versions use another. If yours won't open the project, create an empty one of the same name in Epi Info, choosing SQLite, and save over it. The line that Epi Info wrote is then kept.
 
 You can also save records that didn't come from a file:
 
@@ -109,7 +107,7 @@ Dates, times and pictures are written as `{"date": "2024-02-29"}` where the type
 |---|---|---|---|
 | Epi Info 7 | `.prj` with `.mdb`, `.accdb` or `.db`, or any of those alone | Yes, but not projects on a database server | As a `.prj` with a `.db` |
 | | Files from the mobile apps | Not yet | No |
-| | `.edp7` data packages | Only those made by a copy of Epi Info built from the published source, with the password. Not those from CDC's release (see above). They have each question's name and type, but not its wording | Yes, with a password |
+| | `.edp7` data packages | Yes, with the password, unless the sender changed Epi Info's encryption settings. They have each question's name and type, but not its wording | Yes, with a password |
 | Epi Info 3 and 2000 | `.mdb` | Yes, but not grids | No |
 | Epi Info 6 and earlier | `.rec`, with its `.chk` | Yes, but not encrypted answers | `.rec` and `.chk`, one form at a time |
 | EpiData 3 and earlier | `.rec`, with its `.chk` | Yes, but not encrypted answers | `.rec` and `.chk`, one form at a time |

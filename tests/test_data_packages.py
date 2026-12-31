@@ -77,3 +77,23 @@ def test_passwords_and_damage(tmp_path):
             p.write_bytes(bad)
             with pytest.raises(epifiles.FileError):
                 epifiles.open(p, PASSWORD)
+
+
+def test_package_made_by_epi_info_itself():
+    """Made from invented records by the code of Epi Info 7.2.7.0, which doesn't use the values in the published source."""
+    p = epifiles.open(DATA / "package_released.edp7", PASSWORD)
+    cases, contacts = p["Cases"].records(), p["Contacts"].records()
+    assert [r["FullName"] for r in cases] == ["Zoë Ågren", "Test Person Two", "No answers"] and [r["Age"] for r in cases] == [34, 5.5, None]
+    assert (p["Cases"]["FullName"].page, p["Cases"]["Sex"].page) == (1, 2)
+    assert [r["FKEY"] for r in contacts] == [cases[0]["GlobalRecordId"]] * 2 + [cases[1]["GlobalRecordId"]]
+    assert sorted(g["Drug"] for g in p["Cases"].grid("Doses")) == ["Amoxicillin", "Fluids", "Zinc"]
+    with pytest.raises(epifiles.PasswordError):
+        epifiles.open(DATA / "package_released.edp7", "wrong")
+
+
+def test_forms_without_records_stay_out_of_a_package(tmp_path):
+    from epifiles import Field, Form, Project
+
+    f = [Field("a", "", "text")]
+    notes = Project("x", [Form("Used", f, records=[{"a": "x"}]), Form("Unused", f)]).save(tmp_path / "a.edp7", password="p")
+    assert [x.name for x in epifiles.open(tmp_path / "a.edp7", "p").forms] == ["Used"] and any("left out: Unused" in n for n in notes)

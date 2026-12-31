@@ -448,6 +448,14 @@ def write_edp7(project, path, password: str | None = None, deleted: bool = False
     if not password:
         raise FileError("A data package has to have a password. Give one with password.")
     views = _prepare(project, deleted, notes)
+    used = {id(v) for v in views if v.ids}
+    for v in reversed(views):  # a related form needs the one it belongs to
+        if id(v) in used and v.parent:
+            used.add(id(v.parent))
+    empty = [v.name for v in views if id(v) not in used]
+    if used and empty:  # Epi Info stops at these if nobody has opened the form there yet
+        views = [v for v in views if id(v) in used]
+        notes.append(f"Forms without records were left out: {', '.join(empty)}.")
     out = [f'<DataPackage Version="7.2.6.0" Created="{datetime.now():%Y-%m-%dT%H:%M:%S}" Name={quoteattr(path.stem)} Id="{uuid.uuid4()}">']
     for v in views:
         level, up = 0, v.parent
@@ -455,7 +463,7 @@ def write_edp7(project, path, password: str | None = None, deleted: bool = False
             level, up = level + 1, up.parent
         items = [(k, i) for k, (_, items) in enumerate(v.pages, 1) for i in items if i.code in _TYPE_NAMES and (i.values or i.field.has_answer)]
         related = f' IsRelatedForm="True" ParentForm={quoteattr(v.parent.name)} DescendantLevel="{level}"' if v.parent else ' IsRelatedForm="False"'
-        out.append(f'<Form Name={quoteattr(v.name)} Pages="{len(v.pages)}"{related}><FieldMetadata>' + "".join(f'<FieldInfo Name="{i.name}" FieldType="{_TYPE_NAMES[i.code]}" Page="{k}" />' for k, i in items) + "</FieldMetadata><Data>")
+        out.append(f'<Form Name={quoteattr(v.name)} Pages="{len(v.pages)}"{related}><FieldMetadata>' + "".join(f'<FieldInfo Name="{i.name}" FieldType="{_TYPE_NAMES[i.code]}" Page="{k - 1}" />' for k, i in items) + "</FieldMetadata><Data>")
         for n, key in enumerate(v.ids):
             said = "".join(f'<Field Name="{i.name}">{s}</Field>' for _, i in items if (s := _packed(i, i.values[n])) != "")
             out.append(f'<Record Id="{key}"' + (f' Fkey="{v.above[n]}"' if v.above[n] else "") + f' RecStatus="{v.status[n]}">{said}</Record>')
@@ -472,5 +480,5 @@ def write_edp7(project, path, password: str | None = None, deleted: bool = False
     plain = datapackage._MARK + base64.b64encode(len(text).to_bytes(4, "little", signed=len(text) < 1 << 31) + gzip.compress(text, mtime=0))
     key = hashlib.pbkdf2_hmac("sha1", password.encode(), datapackage._SALT, datapackage._ROUNDS, 32)
     path.write_bytes(aes.encrypt(plain, key, datapackage._START))
-    notes.append("A package holds the answers but not the wording of the questions or the lists of answers. Whoever receives it needs the same project, and a copy of Epi Info built from CDC's published source. The version CDC released can't open it.")
+    notes.append("A package holds the answers but not the wording of the questions or the lists of answers. Whoever receives it needs the same project in Epi Info.")
     return notes
