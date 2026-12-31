@@ -81,6 +81,15 @@ class Choice:
     missing: bool = False
 
 
+@dataclass(frozen=True)
+class Background:
+    """What's behind a page. layout is how the picture is placed: tile, stretch, center, or nothing for the top left corner."""
+
+    picture: bytes | None = field(default=None, repr=False)
+    layout: str = ""
+    colour: str | None = None  # such as #ffffea
+
+
 @dataclass
 class Field:
     """One item on a form. page is the page's position, from 1."""
@@ -116,6 +125,8 @@ class Form:
     parent_column: str | None = None  # the one with the ID of the record in the parent form
     reads_grids = True
     title = ""
+    page_size: tuple[int, int] | None = None  # width and height in pixels, at 96 to the inch
+    backgrounds: list[Background | None] = []  # one for each page, if any page has one
 
     def __init__(self, name: str, fields: list[Field], pages: list[str] | None = None, check_code: str = "", parent: str | None = None, records: list[dict] | None = None,
                  key_columns: list[str] | None = None, id_column: str | None = None, parent_column: str | None = None):
@@ -266,6 +277,7 @@ class Project:
                 f.details = {**f.details, "choices": form.choices(f.name)} if f.has_answer else f.details
             made = Form(form.name, fields, list(form.pages), form.check_code, form.parent, rows, keys, form.id_column, form.parent_column)
             made.title, made.notes = form.title or "", list(form.problems)
+            made.page_size, made.backgrounds = form.page_size, list(form.backgrounds)
             out.append(made)
             for f in fields:
                 if f.type == "grid" and form.reads_grids:

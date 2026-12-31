@@ -20,7 +20,7 @@ from dataclasses import fields as parts
 from datetime import date, datetime, time
 from pathlib import Path
 
-from .model import Choice, Field, FileError, Form, Project
+from .model import Background, Choice, Field, FileError, Form, Project
 
 VERSION = 1
 _TIMES = {"date": date, "time": time, "datetime": datetime}
@@ -85,10 +85,18 @@ def _details(value):
 
 
 def to_dict(project: Project, deleted: bool = False) -> dict:
-    forms = []
+    forms, pictures = [], []
     for form in project.tables_to_save(deleted):
         asked = {f.name: f.type for f in form.fields}
         out = {"name": form.name, "title": form.title, "parent": form.parent, "id": form.id_column, "parent_id": form.parent_column, "keys": list(form.key_columns), "pages": form.pages, "check_code": form.check_code, "fields": []}
+        if form.page_size:
+            out["page_size"] = list(form.page_size)
+        if any(form.backgrounds):
+            out["backgrounds"] = []
+            for b in form.backgrounds:
+                if b and b.picture and b.picture not in pictures:
+                    pictures.append(b.picture)
+                out["backgrounds"].append(b and {**({"picture": pictures.index(b.picture)} if b.picture else {}), **({"layout": b.layout} if b.layout else {}), **({"colour": b.colour} if b.colour else {})})
         for f in form.fields:
             item = {"name": f.name, "prompt": f.prompt, "type": f.type}
             item.update({p: getattr(f, p) for p in _PARTS if getattr(f, p) != getattr(_USUAL, p)})
@@ -105,7 +113,7 @@ def to_dict(project: Project, deleted: bool = False) -> dict:
         forms.append(out)
     kept = {(d["name"], repr(r.get(d["id"]))) for d in forms if d["id"] for r in d["records"]}
     links = [k for k in getattr(project, "links", None) or [] if {(k["from_form"], repr(k["from"])), (k["to_form"], repr(k["to"]))} <= kept]
-    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), **({"links": links} if links else {}), "forms": forms}
+    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, **({"repeating_events": sorted(map(str, project.repeating_events))} if getattr(project, "repeating_events", None) else {}), **({"programs": dict(project.programs)} if getattr(project, "programs", None) else {}), **({"links": links} if links else {}), **({"pictures": [base64.b64encode(p).decode() for p in pictures]} if pictures else {}), "forms": forms}
 
 
 def write(project: Project, path, deleted: bool = False) -> list[str]:
@@ -135,6 +143,7 @@ def from_dict(data: dict, path="project.json") -> Project:
         project.programs = {str(k): str(v) for k, v in (data.get("programs") or {}).items()}
         project.links = [{k: d.get(k) for k in ("from_form", "from", "to_form", "to")} for d in data.get("links") or []]
         project.repeating_events = set(data.get("repeating_events", ()))
+        pictures = [base64.b64decode(p, validate=True) for p in data.get("pictures") or []]
         for n, d in enumerate(data["forms"], 1):
             where = f"form {n}"
             where = f"the form {d['name']}"
@@ -172,8 +181,17 @@ def from_dict(data: dict, path="project.json") -> Project:
                 rows = [{**r, "_record": n} for n, r in enumerate(rows, 1)]
             form = Form(d["name"], fields, d.get("pages"), d.get("check_code") or "", d.get("parent"), rows, d.get("keys", ["_record"]), d.get("id", None if "keys" in d else "_record"), d.get("parent_id"))
             form.title, form.notes = d.get("title") or "", [*d.get("problems", ()), *odd]
+            if d.get("page_size"):
+                wide, tall = d["page_size"]
+                if not all(type(x) is int and 0 < x < 20000 for x in (wide, tall)):
+                    raise ValueError
+                form.page_size = (wide, tall)
+            for b in d.get("backgrounds") or []:
+                if b and b.get("colour") and not re.fullmatch("#[0-9a-f]{6}", b["colour"]):
+                    raise ValueError
+                form.backgrounds = [*form.backgrounds, b and Background(None if b.get("picture") is None else pictures[b["picture"]], str(b.get("layout") or ""), b.get("colour"))]
             project.forms.append(form)
-    except (KeyError, TypeError, ValueError, AttributeError, binascii.Error) as e:
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, binascii.Error) as e:
         if isinstance(e, FileError):
             raise
         if where:

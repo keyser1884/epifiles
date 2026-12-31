@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .access import AccessFile
-from .model import NoSuchName, Choice, Field, FileError, Form as BaseForm, Project as BaseProject, WrongKind, plain_tables, read_xml
+from .model import Background, NoSuchName, Choice, Field, FileError, Form as BaseForm, Project as BaseProject, WrongKind, plain_tables, read_xml
 
 TYPES = {1: "text", 2: "label", 3: "uppercase", 4: "multiline", 5: "number", 6: "phone", 7: "date", 8: "time", 9: "datetime", 10: "checkbox", 11: "yes/no", 12: "option", 13: "button", 14: "image",
          15: "mirror", 16: "grid", 17: "legal values", 18: "codes", 19: "comment legal", 20: "relate", 21: "group", 25: "guid", 27: "list"}
@@ -185,12 +185,32 @@ class Project(BaseProject):
         pages = sorted(self._db.rows("metaPages"), key=lambda p: (p["Position"], p["PageId"]))
         fields = self._db.rows("metaFields")
         names = {v["ViewId"]: v["Name"] for v in views}
+        behind = self._backgrounds()
         for v in views:
             mine = [p for p in pages if p["ViewId"] == v["ViewId"]]
             number = {p["PageId"]: i for i, p in enumerate(mine, 1)}
             made = [_field(f, number, names) for f in fields if f["ViewId"] == v["ViewId"] and f["FieldTypeId"] not in _SYSTEM]
             made.sort(key=lambda f: (f.page or 0, f.details.get("TabIndex") or 0, f.details["FieldId"]))
-            self.forms.append(Form(self, v, mine, made))
+            form = Form(self, v, mine, made)
+            size = [v.get("Width"), v.get("Height")]
+            if all(isinstance(n, int) and 0 < n < 20000 for n in size):
+                form.page_size = tuple(reversed(size)) if str(v.get("Orientation") or "").lower() == "landscape" else tuple(size)
+            looks = [behind.get(p.get("BackgroundId")) for p in mine]
+            form.backgrounds = looks if any(looks) else []
+            self.forms.append(form)
+
+    def _backgrounds(self) -> dict:
+        if "metaBackgrounds" not in self._db or "metaImages" not in self._db:
+            return {}
+        pictures = {p["ImageId"]: p.get("Image") for p in self._db.rows("metaImages")}
+        out = {}
+        for b in self._db.rows("metaBackgrounds"):
+            picture, colour = pictures.get(b.get("ImageId")), b.get("Color") or 0
+            layout = str(b.get("ImageLayout") or "").lower()
+            made = Background(picture if isinstance(picture, bytes) and picture else None, layout if layout in ("tile", "stretch", "center") else "", f"#{colour & 0xFFFFFF:06x}" if isinstance(colour, int) and colour else None)
+            if made.picture or made.colour:
+                out[b["BackgroundId"]] = made
+        return out
 
     @property
     def tables(self) -> list[str]:

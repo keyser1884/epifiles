@@ -6,10 +6,10 @@ from pathlib import Path
 
 from . import cspro, datapackage, dbase, dhis2, epidata, epiinfo3, epiinfo7, godata, native, nested, odk, rdata, rec, redcap, stats, tables
 from .access import AccessFile
-from .model import Choice, Field, FileError, Form, PasswordError, Project
+from .model import Background, Choice, Field, FileError, Form, PasswordError, Project
 
 __version__ = "0.1.0"
-__all__ = ["AccessFile", "Choice", "Field", "FileError", "Form", "PasswordError", "Project"]  # not open, which would hide Python's own
+__all__ = ["AccessFile", "Background", "Choice", "Field", "FileError", "Form", "PasswordError", "Project"]  # not open, which would hide Python's own
 
 
 def open(path, password: str | None = None, encoding: str | None = None, years_from: int | None = None, dictionary=None) -> Project:

@@ -35,6 +35,7 @@ The file is UTF-8. Anything left out has its usual value, and a record leaves ou
 | `source` | The program the answers came from. The library writes this, and leaves out some checks when it's there. Don't write it yourself |
 | `links` | Links between records, such as who infected whom. Each has `from_form`, `from`, `to_form` and `to`, where `from` and `to` are records' IDs |
 | `programs` | Saved analysis programs, by name |
+| `pictures` | The pictures behind pages, each as base64 text |
 | `repeating_events` | For REDCap, the events that repeat |
 
 ## A form
@@ -46,6 +47,8 @@ The file is UTF-8. Anything left out has its usual value, and a record leaves ou
 | `records` | A list of records, each with answers by the name of the question. An answer to a question that isn't in `fields` is an error |
 | `title` | A longer name |
 | `pages` | The names of its pages |
+| `page_size` | The width and height of a page, in pixels at 96 to the inch |
+| `backgrounds` | What's behind each page, or `null`. Each can have a `picture` (its number in the project's `pictures`, from 0), a `layout` (`tile`, `stretch` or `center`; otherwise the top left corner) and a `colour` such as `#ffffea` |
 | `check_code` | Epi Info's check code, as text |
 | `keys` | The columns that aren't questions, such as `["_record", "_parent"]`. Without it there's only `_record`, and records that don't have one are numbered from 1 |
 | `id` | The column that tells records apart |

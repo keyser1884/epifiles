@@ -264,6 +264,8 @@ def write_epiinfo7(project, path, deleted: bool = False) -> list[str]:
         _links(c, project, views, notes)
         if isinstance(project, epiinfo7.Project):
             _look(c, project, views)
+        else:
+            _look_kept(c, views)
         c.commit()
     driver = "Epi.Data.SQLite.SQLiteDBFactory, Epi.Data.SQLite"
     where = _seal(f"Provider=Epi.Data.SQLite.1.0.0.0;Data Source={db.name}")
@@ -295,6 +297,25 @@ def _links(c, project, views, notes):
             lost += 1
     if lost:
         notes.append(f"{lost} links between records were left out, because a record at one end isn't in the copy.")
+
+
+def _look_kept(c, views):
+    """The same, for a form that was an Epi Info form before it was kept in another format."""
+    pictures = {}
+    for v in views:
+        view = c.execute("select ViewId from metaViews where Name = ?", (v.name,)).fetchone()[0]
+        if v.form.page_size:
+            wide, tall = v.form.page_size
+            c.execute("update metaViews set Width = ?, Height = ?, Orientation = ? where ViewId = ?", (min(wide, tall), max(wide, tall), "Landscape" if wide > tall else "Portrait", view))
+        for k, n in enumerate(v.came_from):
+            b = v.form.backgrounds[n - 1] if n <= len(v.form.backgrounds) else None
+            if b is None:
+                continue
+            if b.picture and b.picture not in pictures:
+                pictures[b.picture] = c.execute("insert into metaImages (Image, ImageUniqueValue) values (?,?)", (b.picture, len(b.picture))).lastrowid
+            colour = int(b.colour[1:], 16) - 0x1000000 if b.colour else 0  # Epi Info has these as signed numbers, with the opacity first
+            made = c.execute("insert into metaBackgrounds (ImageId, ImageLayout, Color) values (?,?,?)", (pictures.get(b.picture), b.layout.title(), colour)).lastrowid
+            c.execute("update metaPages set BackgroundId = ? where ViewId = ? and Position = ?", (made, view, k))
 
 
 def _look(c, project, views):
