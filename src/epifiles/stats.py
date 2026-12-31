@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import date, datetime, time
 from pathlib import Path
 
@@ -52,11 +53,11 @@ def read(path, encoding: str | None = None) -> Project:
         elif len(kinds) == 1:
             kind = {date: "date", datetime: "datetime", time: "time", bool: "yes/no"}.get(next(iter(kinds)), "text")
         elif not kinds and meta.readstat_variable_types.get(own) != "string":
-            kind = "date" if shape.startswith(("%td", "DATE", "ADATE", "EDATE", "SDATE", "YYMMDD", "MMDDYY", "DDMMYY")) else "datetime" if shape.startswith(("%tc", "DATETIME")) else "time" if shape.startswith("TIME") else "number"
+            kind = "time" if shape.startswith(("%tcHH", "TIME")) else "datetime" if shape.startswith(("%tc", "DATETIME")) else "date" if shape.startswith(("%td", "DATE", "ADATE", "EDATE", "SDATE", "YYMMDD", "MMDDYY", "DDMMYY")) else "number"
         details = {"format": shape}
         if choices:
             details["choices"] = choices
-        fields.append(Field(name, said or "", "option" if choices and kind in ("number", "text") else kind, page=1, details=details))
+        fields.append(Field(name, said or "", "option" if kind in ("number", "text") and not all(c.missing for c in choices) else kind, page=1, details=details))
         made.append(values)
     form = make_form(path.stem, fields, [list(r) for r in zip(*made)])
     form.title = meta.file_label or ""
@@ -75,7 +76,7 @@ def _plain(v):
 
 def _coded(c, notes, program):
     """The column with its codes as numbers if every one of them is a number, since that's the only kind Stata can label."""
-    whole = lambda s: isinstance(s, str) and s.lstrip("-").isdecimal() and str(int(s)) == s  # noqa: E731
+    whole = lambda s: isinstance(s, str) and re.fullmatch(r"0|-?[1-9]\d*", s, re.A)  # noqa: E731
     if c.choices and c.kind == "text":
         if all(whole(x.value) for x in c.choices) and all(v is None or whole(v) for v in c.values):
             c.kind, c.values = "number", [None if v is None else int(v) for v in c.values]
@@ -122,7 +123,7 @@ def _write(project, path, form, deleted, program, limit):
 
     notes = []
     table = without_numbering(one_table(project, path, form, deleted), project)
-    cols = [_coded(c, notes, program) for c in exact(finite(columns(table, notes), table, notes, labels=program != "SAS"), table, notes, program)]
+    cols = [_coded(c, notes, program) for c in exact(finite(columns(table, notes, gaps=True), table, notes, labels=program != "SAS"), table, notes, program)]
     if not cols:
         raise FileError(f"{table.name} has no columns to write.")
     names = rename(cols, limit, notes, program, plain=program != "SPSS", reserved=_RESERVED[program])
@@ -193,6 +194,8 @@ def write_spss(project, path, form=None, deleted=False):
 
 def write_sas(project, path, form=None, deleted=False):
     notes, table, cols, names, frame, labels = _write(project, path, form, deleted, "SAS", 32)
+    if cols[0].values and all(c.kind == "text" and not (c.values[-1] or "").strip() for c in cols):
+        notes.append("The last record is blank, and SAS transport files have no way to show that, so it will be missing.")
     if any(c.choices for c in cols):
         notes.append("SAS transport files hold the questions but not what the codes mean.")
     long = any(isinstance(v, str) and len(v.encode("utf-8", "replace")) > 200 for c in cols for v in c.values) or any(x and len(x) > 40 for x in labels)

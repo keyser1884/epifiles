@@ -27,6 +27,8 @@ Saving is tested by writing every sample in every format, reading it back and co
 - `.edp7` packages are opened by the .NET classes that Epi Info uses.
 - Stata, SPSS, SAS, R, Excel and dBase files are read the same way by other libraries.
 
+dBase 7's whole numbers are read as its documentation says, and were tested only on a file made to match it.
+
 About 60,000 damaged files, made by changing good ones of nearly every kind at random, either opened or raised this library's own error. The exception was two `.sav` files that crashed pyreadstat.
 
 What hasn't been done is to open the results in Epi Info, EpiData, REDCap, CSPro, Go.Data or DHIS2 themselves.

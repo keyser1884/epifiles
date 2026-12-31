@@ -11,7 +11,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .model import Choice, Field, FileError, Project
-from .saving import columns, exact, named, without_numbering
+from .saving import as_text, columns, exact, named, without_numbering
 from .stats import _plain
 from .tables import headings, make_form
 
@@ -118,7 +118,8 @@ class _Writer:
             values, labels, seen = {}, [], {}
             for x in c.choices:
                 if x.value not in values:
-                    text = x.label if x.label not in seen else f"{x.label} ({x.value})"
+                    said = x.label or as_text(x.value)
+                    text = said if said not in seen else f"{said} ({x.value})"
                     while text in seen:
                         text += "_"
                     seen[text] = True

@@ -41,8 +41,12 @@ def open(path, password: str | None = None, encoding: str | None = None, years_f
 
 
 def _open(path: Path, password, encoding, years_from, dictionary) -> Project:
+    if isinstance(dictionary, (list, tuple)) and path.suffix.lower() != ".json":
+        if len(dictionary) > 1:
+            raise FileError(f"{path.name} can only have one dictionary. Only Go.Data's files can have more.")
+        dictionary = dictionary[0] if dictionary else None
     kind = path.suffix.lower()
-    if kind == ".dcf" or kind == ".dat" or dictionary is not None and cspro.is_dictionary(dictionary):
+    if kind == ".dcf" or kind == ".dat" or isinstance(dictionary, (str, Path)) and cspro.is_dictionary(dictionary):
         return cspro.read(path, dictionary, encoding)
     if cspro.is_database(path):
         return cspro.read_database(path)

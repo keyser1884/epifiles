@@ -35,7 +35,7 @@ def read(path, encoding: str | None = None) -> Project:
                 "".encode(encoding)
             except LookupError:
                 encoding = None
-    long_names = data[0] == 0x8C
+    long_names = data[0] == 0x8C or data[0] == 4 and _is_level_7(data, size)  # some programs use 4 for dBase IV
     shape, at = [], 68 if long_names else 32
     while at + 32 <= min(start, len(data)) and data[at] not in (0x0D, 0x0A, 0):
         if long_names:
@@ -70,13 +70,19 @@ def read(path, encoding: str | None = None) -> Project:
             continue
         answers = []
         for f, (code, where, width) in zip(fields, places):
-            v, understood = _answer(code, row[where : where + width], encoding, memo, f.details["decimals"])
+            raw = row[where : where + width]
+            if long_names and code in "I+" and len(raw) == 4 and any(raw):  # the first bit is 0 for negative numbers
+                raw = struct.pack("<i", struct.unpack(">I", raw)[0] - 2**31)
+            v, understood = _answer(code, raw, encoding, memo, f.details["decimals"])
             if not understood:
                 odd.setdefault(f.name, []).append(n + 1)
             answers.append(v)
         rows.append(answers)
     form = make_form(path.stem, fields, rows)
     form.notes = [f"{name} has {len(where)} answers that don't fit its type, left as text. The first is in record {where[0]}." for name, where in odd.items()] + memo.notes
+    unsure = [f.name for f, (code, _, _) in zip(fields, places) if long_names and code in "O@"]
+    if unsure:
+        form.notes.append(f"dBase 7's documentation doesn't say exactly how these are stored, so check them: {', '.join(unsure)}.")
     whole = max(0, len(data) - start) // size
     if whole < count:
         form.notes.append(f"The file says it has {count} records, but it ends after {whole}.")
@@ -85,7 +91,17 @@ def read(path, encoding: str | None = None) -> Project:
     return project
 
 
+def _is_level_7(data: bytes, size: int) -> bool:
+    """Whether the longer column descriptions of dBase 7 add up to the length of a record."""
+    at, total = 68, 1
+    while at + 48 <= len(data) and data[at] not in (0x0D, 0):
+        total, at = total + data[at + 33], at + 48
+    return at > 68 and total == size
+
+
 def _answer(code, raw, encoding, memo, decimals):
+    if code in "BOIY+T@" and raw == b" " * len(raw):  # FoxPro fills blank ones with spaces
+        return None, True
     if code in "BOIY+T@" and not (code == "B" and len(raw) == 10):
         if len(raw) == 4:
             v = struct.unpack("<i", raw)[0]

@@ -14,7 +14,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from .model import Choice, Field, FileError, Form, Project, check_size, clock, day, number, read_xml
-from .saving import Column, as_text, code_text, columns, digits, finite, limits, parents, rename
+from .saving import Column, as_text, code_text, columns, digits, exact, finite, limits, parents, rename
 
 TYPES = {"ftBoolean": "yes/no", "ftInteger": "number", "ftAutoInc": "number", "ftFloat": "number", "ftDMYDate": "date", "ftMDYDate": "date", "ftYMDDate": "date", "ftDMYAuto": "date", "ftMDYAuto": "date",
          "ftYMDAuto": "date", "ftTime": "time", "ftTimeAuto": "time", "ftUpperString": "uppercase", "ftString": "text", "ftMemo": "multiline"}
@@ -206,7 +206,7 @@ def write_epidata(project, path, deleted: bool = False) -> list[str]:
         status = [_MARKS.get(r.get("_status"), "rsNormal") for r in t._rows]
         linked = any(above[x.name] == t.name and x.parent_column for x in tables)
         t.key_columns = [k for k in t.key_columns if k != "_status" and (k != "_record" or linked or t.id_column != "_record")]
-        cols = finite(columns(t, notes), t, notes)
+        cols = exact(finite(columns(t, notes), t, notes), t, notes, "EpiData")
         limits(cols, t, notes, "EpiData", both=True)
         if keys.get(above[t.name]) and t.parent_column and all(c.name != t.parent_column for c in cols):  # it needs the key even if nothing has one
             t.key_columns = [*(k for k in t.key_columns if k != t.parent_column), t.parent_column]

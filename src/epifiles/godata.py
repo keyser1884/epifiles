@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .model import Choice, Field, FileError, Form, Project
 from .nested import Sheet, as_json, below, gather, load, save_json, spread, words
-from .saving import as_text, code_text, coded, columns, finite, named, only_order, parents
+from .saving import as_text, code_text, coded, columns, exact, finite, named, only_order, parents
 
 _REF = "LNG_REFERENCE_DATA_"
 _ANSWER = _REF + "CATEGORY_QUESTION_ANSWER_TYPE_"
@@ -185,7 +185,7 @@ def _collect(sheets, name, records, say, template, reference):
                 for a in answers:
                     row = again.add(rows[n])
                     row["date"] = a.get("date")
-                    _fill(row, "value", a.get("value"), ticks)
+                    _fill(row, "value", a.get("value"), ticks, again)
             continue
         _question(sheet, label, 2, about, details, [a for answers in by_row.values() for a in answers], ticks)
         for n, answers in by_row.items():
@@ -321,7 +321,7 @@ def _as_cases(form: Form, tables: list[Form], notes: list[str]) -> Form:
         notes.append(f"Go.Data has nowhere to put forms that belong to a case, so these were left out: {', '.join(left)}.")
     rows = [{"_record": n} for n in range(1, len(form._rows) + 1)]
     fields, taken = [], {"_record"}
-    for c in finite(columns(form, notes, form._rows), form, notes):
+    for c in exact(finite(columns(form, notes, form._rows), form, notes), form, notes, "Go.Data"):
         if c.name == "_record" and only_order(form, "_record"):
             continue
         name = base = re.sub(r"[.$\s]", "_", c.name)

@@ -135,6 +135,10 @@ def _general(project, format: str) -> list[str]:
             notes.append(f"The check code was left out for: {', '.join(having)}.")
         if getattr(project, "programs", None):
             notes.append(f"Saved analysis programs were left out: {', '.join(project.programs)}.")
+    if format in ("epiinfo7", "edp7", "godata", "dhis2", "cspro") and format != project.format.lower():
+        having = [f"{f.name} in {t.name}" for t in project.forms for f in t.fields if f.has_answer and sum(x.missing for x in t.choices(f.name)) > (format == "cspro")]
+        if having:
+            notes.append(f"Codes for missing answers are ordinary answers now for {len(having)} questions, such as {having[0]}." + (" CSPro can only have one for each." if format == "cspro" else ""))
     if format in _NO_LIMITS and not (format == project.format.lower()):
         having = [f"{f.name} in {t.name}" for t in project.forms for f in t.fields if f.has_answer and (f.lower or f.upper)]
         if having:
@@ -165,9 +169,10 @@ def _shape(v) -> str:
 _USUAL = {"number": "number", "date": "date", "time": "time", "datetime": "datetime", "yes/no": "yes/no", "checkbox": "yes/no"}
 
 
-def columns(form: Form, notes: list[str], rows: list[dict] | None = None, pictures: bool = False, zones: bool = False) -> list[Column]:
+def columns(form: Form, notes: list[str], rows: list[dict] | None = None, pictures: bool = False, zones: bool = False, gaps: bool = False) -> list[Column]:
     """A form's columns. One with answers of more than one type is written as text, and pictures are left out, and so
-    are time zones, unless asked for."""
+    are time zones, unless asked for. gaps keeps codes for missing answers when a question has no others, which most programs
+    would take for the only answers allowed."""
     rows = form.records(True) if rows is None else rows
     keys = [k for k in form.key_columns if any(r[k] is not None for r in rows) and not (k == "_status" and all(r[k] == "normal" for r in rows))]
     fields = [Field(k, "", "text", 1) for k in keys] + [f for f in form.fields if f.has_answer]
@@ -189,6 +194,9 @@ def columns(form: Form, notes: list[str], rows: list[dict] | None = None, pictur
             values = [None if v is None else as_text(v) for v in values]
         kind = found.pop() if len(found) == 1 else "text" if found else _USUAL.get(f.type, "text")
         choices = form.choices(f.name) if f.name not in keys else []
+        if choices and not gaps and all(x.missing for x in choices) and f.type not in ("option", "codes", "legal values", "comment legal", "choices"):
+            notes.append(f"{f.name} in {form.name} has codes for missing answers but no list of the others, so they're ordinary answers now: {', '.join(code_text(x.value) for x in choices[:5])}.")
+            choices = []
         if choices and all(v is None for v in values):
             kind = "text" if any(isinstance(x.value, str) for x in choices) else "number"
         # A list can have its codes as text when the answers are numbers, or the other way round

@@ -298,7 +298,7 @@ def _answer(v) -> str | None:
         return as_json(v)
     if isinstance(v, time):
         return v.strftime("%H:%M")
-    return str(v).lower() if isinstance(v, bool) else digits(v) if isinstance(v, float) and v - v == 0 else as_text(v)
+    return str(v).lower() if isinstance(v, bool) else digits(v).removesuffix(".0") if isinstance(v, float) and v - v == 0 else as_text(v)
 
 
 def _nest(tables: list[Form]) -> dict:

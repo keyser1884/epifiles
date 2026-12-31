@@ -348,3 +348,82 @@ def test_limits_on_dates(tmp_path):
     own = epifiles.open(DATA / "EColi.prj")
     q, notes = again(own, tmp_path / "e.db")
     assert not any("highest" in n for n in notes) and [(f.lower, f.upper, f.pattern) for f in own.forms[0].fields if f.type == "date"] == [(f.lower, f.upper, f.pattern) for f in q.forms[0].fields if f.type == "date"]
+
+
+def test_go_data_with_a_list_of_dictionaries(tmp_path):
+    (tmp_path / "c.json").write_text(json.dumps([{"id": "1", "firstName": "A", "visualId": "v", "classification": "x", "questionnaireAnswers": {"q": [{"value": "1"}]}}]))
+    (tmp_path / "o.json").write_text(json.dumps({"id": "o", "name": "n", "caseInvestigationTemplate": [{"text": "Fever?", "variable": "q", "answerType": "LNG_REFERENCE_DATA_CATEGORY_QUESTION_ANSWER_TYPE_FREE_TEXT"}]}))
+    assert epifiles.open(tmp_path / "c.json", dictionary=[tmp_path / "o.json"]).forms[0]["q"].prompt == "Fever?"
+    with pytest.raises(FileError, match="only have one dictionary"):
+        epifiles.open(DATA / "odk" / "submissions.zip", dictionary=[DATA / "odk" / "form.xlsx"] * 2)
+
+
+def test_go_data_boxes_nobody_ticked_on_a_later_date(tmp_path):
+    (tmp_path / "c.json").write_text(json.dumps([{"id": "1", "firstName": "A", "visualId": "v", "classification": "x", "questionnaireAnswers": {"s": [{"date": "2024-01-01T00:00:00.000Z", "value": ["a", "b"]}, {"date": "2024-01-02T00:00:00.000Z", "value": ["a"]}]}}]))
+    rows = epifiles.open(tmp_path / "c.json").forms[1].records()
+    assert [[v for k, v in r.items() if "/" in k] for r in rows] == [[True, True], [True, False]]
+
+
+def test_r_codes_without_labels(tmp_path):
+    q, _ = again(one([F("a", "option", [("a", ""), ("b", "")])], [{"a": "a"}, {"a": "b"}]), tmp_path / "a.rds")
+    assert [r["a"] for r in q.forms[0].records()] == ["a", "b"]
+
+
+def test_codes_match_their_answers(tmp_path):
+    p = one([F("a", "option", [(1, "One")])], [{"a": 1.0}, {"a": float("nan")}])
+    p.save(tmp_path / "g.json", "godata")
+    assert json.loads((tmp_path / "g.json").read_text())[0]["questionnaireAnswers"]["a"][0]["value"] == "1"
+    assert not any("aren't in its list" in n for n in p.save(tmp_path / "d.json", "dhis2"))
+    assert json.loads((tmp_path / "d.json").read_text())["events"][0]["dataValues"][0]["value"] == "1"
+    assert again(p, tmp_path / "a.dat")[0].forms[0].records()[0]["A"] == 1
+
+
+def test_codes_for_missing_answers_without_a_list_do_not_become_one(tmp_path):
+    p = one([F("age", "number", [(999, "Not known", True)])], [{"age": 34}, {"age": 999}])
+    for name in ("a.sav", "a.rec"):
+        q, _ = again(p, tmp_path / name)
+        f = q.forms[0].fields[-1]
+        assert f.type == "number" and [(c.value, c.missing) for c in q.forms[0].choices(f.name)] == [(999, True)]
+    notes = p.save(tmp_path / "a.zip")
+    assert "integer" in [r[0] for r in xlsx.read(tmp_path / "a.form.xlsx")["survey"]] and any("ordinary answers now: 999" in n for n in notes)
+    assert any("Codes for missing answers are ordinary" in n for n in p.save(tmp_path / "a.db"))
+
+
+def test_long_numbers_in_epidata_and_go_data(tmp_path):
+    p = one([F("n", "number")], [{"n": 12345678901234567}])
+    assert again(p, tmp_path / "a.epx")[0].forms[0].records()[0]["n"] == "12345678901234567"
+    p.save(tmp_path / "a.json", "godata")
+    assert '"12345678901234567"' in (tmp_path / "a.json").read_text()
+
+
+@pytest.mark.parametrize("name", ["a.sav", "a.xpt", "a.dta"])
+def test_types_of_columns_with_no_answers(tmp_path, name):
+    kinds = ["date", "datetime", "time"]
+    q, _ = again(one([F(k, k) for k in kinds] + [F("n", "number")], [{"n": 1}]), tmp_path / name)
+    assert [f.type for f in q.forms[0].fields[:3]] == kinds
+
+
+def test_sas_says_a_blank_last_record_is_lost(tmp_path):
+    assert any("last record is blank" in n for n in one([F("a")], [{"a": "x"}, {}]).save(tmp_path / "a.xpt"))
+
+
+def test_codes_that_only_look_like_numbers_in_stata(tmp_path):
+    assert again(one([F("a", "option", [("--5", "x")])], [{"a": "--5"}]), tmp_path / "a.dta")[0].forms[0].records()[0]["a"] == "--5"
+
+
+def test_rec_check_file_that_stops_short(tmp_path):
+    one([F("a")], [{"a": "x"}]).save(tmp_path / "a.rec")
+    (tmp_path / "a.chk").write_text("a\n  LEGAL INCLUDE")
+    form = epifiles.open(tmp_path / "a.rec").forms[0]
+    form.records()
+    assert any("another file" in p for p in form.problems)
+
+
+def test_dbase_7_whole_numbers(tmp_path):
+    import struct
+
+    column = struct.pack("<32scBB13x", b"Count", b"I", 4, 0)
+    rows = b"".join(b" " + struct.pack(">I", n + 2**31) for n in (34, -5))
+    for version in (0x8C, 4):
+        (tmp_path / "a.dbf").write_bytes(struct.pack("<4BIHH", version, 124, 1, 1, 2, 68 + 48 + 1, 5) + bytes(56) + column + b"\r" + rows)
+        assert [r["Count"] for r in epifiles.open(tmp_path / "a.dbf").forms[0].records()] == [34, -5]

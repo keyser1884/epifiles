@@ -197,7 +197,7 @@ def read_checks(text: str, fields: list[Field]) -> list[str]:
                         values += _words(lines[i])
                         i += 1
                     if values and values[0].upper() == "INCLUDE":
-                        problems.append(f"The answers allowed for {f.name} are in another file, {values[1]}, which wasn't read.")
+                        problems.append(f"The answers allowed for {f.name} are in another file, {values[1] if len(values) > 1 else 'not named'}, which wasn't read.")
                     else:
                         f.details["legal"] = [v for v in values if v.upper() != "END"]
                 elif up.startswith("COMMENT LEGAL"):
@@ -225,6 +225,8 @@ def read_checks(text: str, fields: list[Field]) -> list[str]:
     for f in fields:
         missing = {_plain(f, m) for m in f.details.get("missing", ())}
         entries = f.details.get("labels") or ([(v, v) for v in f.details.get("legal", ())] if f.lower is None and f.upper is None else [])
+        known = {_plain(f, v) for v, _ in entries}
+        entries = [*entries, *((m, m) for m in f.details.get("missing", ()) if _plain(f, m) not in known)]
         if entries and f.has_answer:
             f.details["choices"] = [Choice(_plain(f, v), label, _plain(f, v) in missing) for v, label in entries]
     return problems
@@ -246,7 +248,7 @@ def write_rec(project, path, form: str | None = None, deleted: bool = False) -> 
     marks = [{"deleted": "?", "verified": "^"}.get(r.get("_status"), "!") for r in t._rows]
     if "_status" in t.key_columns:
         t.key_columns = [k for k in t.key_columns if k != "_status" and (k != "_record" or any(x.parent == t.name for x in project.forms))]
-    cols = finite(columns(t, notes), t, notes)
+    cols = finite(columns(t, notes, gaps=True), t, notes)
     limits(cols, t, notes, "a .rec file")
     by_name = {c.name: c for c in cols}
     kept = [by_name.get(f.name) or Column(f.name, f, "label", [], []) for f in [c.field for c in cols if c.name in t.key_columns] + t.fields if f.name in by_name or f.type in ("label", "group") and f.prompt]
@@ -271,12 +273,16 @@ def write_rec(project, path, form: str | None = None, deleted: bool = False) -> 
             continue
         texts.append((said, width, code in (0, 6) or code > 100))
         block = []
+        only_gaps = all(x.missing for x in c.choices) and c.field.type not in ("option", "codes")
         if c.choices and c.kind in ("number", "text"):
             quote = lambda s: '"' + plain(s, c.name).replace('"', "'") + '"' if re.search(r'[\s,"]', s) or not s else plain(s, c.name)  # noqa: E731
-            sets.append(f"  LABEL {name}_set")
-            sets += [f"    {quote(code_text(x.value))}  {quote(x.label or code_text(x.value))}" for x in c.choices]
-            sets.append("  END")
-            block.append(f"  COMMENT LEGAL USE {name}_set")
+            if not only_gaps:
+                sets.append(f"  LABEL {name}_set")
+                sets += [f"    {quote(code_text(x.value))}  {quote(x.label or code_text(x.value))}" for x in c.choices]
+                sets.append("  END")
+                block.append(f"  COMMENT LEGAL USE {name}_set")
+            elif any(x.label and x.label != code_text(x.value) for x in c.choices):
+                notes.append(f"What the codes for missing answers to {c.name} mean was left out, because a .chk file can only say so for a full list.")
             missing = [code_text(x.value) for x in c.choices if x.missing]
             if missing:
                 block.append("  MISSINGVALUE " + " ".join(quote(m) for m in missing[:3]))

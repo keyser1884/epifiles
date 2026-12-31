@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .cspro_words import RESERVED
 from .model import Choice, Field, FileError, Form, PasswordError, Project, day, decode, plain_tables
-from .saving import Column, as_text, columns, one_family, only_order, rename
+from .saving import Column, as_text, columns, finite, one_family, only_order, rename
 
 _NEWLINE = "\u2424"  # stands for a new line inside an answer
 _HOUSEKEEPING = {"_record", "_parent", "_id", "_status"}
@@ -702,7 +702,7 @@ def _items(form: Form, rows: list[dict], notes: list[str], leave_out: set) -> li
     kept = {f.name for f in form.fields if (f.details.get("cspro") or {}).get("contentType") == "numeric" and all(v is None or type(v) in (int, float, str, date) for v in (r[f.name] for r in rows))}
     others = copy(form)
     others.fields = [f for f in form.fields if f.name not in kept]
-    made = {c.name: c for c in columns(others, notes, rows)}
+    made = {c.name: c for c in finite(columns(others, notes, rows), others, notes, labels=True)}
     for f in form.fields:
         if f.name in kept:
             made[f.name] = Column(f.name, f, "number", [_undated(r[f.name], f.details["cspro"]) for r in rows], form.choices(f.name))
