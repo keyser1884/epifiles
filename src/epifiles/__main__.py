@@ -1,16 +1,19 @@
-"""epifiles PROJECT lists what's in an Epi Info, EpiData, REDCap, ODK or KoboToolbox file. Adding a folder writes its records there as CSV files."""
+"""epifiles FILE lists what's in a file. Adding a folder writes its records there as CSV files, and --save writes the whole project in another format."""
 import argparse
 import getpass
 import sys
 
 from . import PasswordError, __version__
 from . import open as open_file
+from .saving import FORMATS
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="epifiles", description="Reads Epi Info, EpiData, REDCap, ODK and KoboToolbox files. It never changes them.")
-    p.add_argument("project", help="a .prj, .mdb, .accdb, .db, .edp7, .rec, .epx, .epz, or REDCap .xml or .csv file, or records from ODK or KoboToolbox")
+    p = argparse.ArgumentParser(prog="epifiles", description="Reads the files that epidemiologists keep surveys and case records in, and converts them. It never changes the file it reads.")
+    p.add_argument("project", help="the file to read")
     p.add_argument("folder", nargs="?", help="where to write a CSV file for each form")
+    p.add_argument("--save", metavar="FILE", help="write the project to this file, in the format its ending says: " + ", ".join(e for _, endings in FORMATS.values() for e in endings))
+    p.add_argument("--form", help="which form to save, for formats that only hold one")
     p.add_argument("--deleted", action="store_true", help="include records marked as deleted")
     p.add_argument("--labels", action="store_true", help="write what coded answers mean instead of the codes")
     p.add_argument("--encoding", help="for old files whose accents come out wrong, such as cp850 for DOS")
@@ -30,6 +33,11 @@ def main(argv=None) -> int:
         if a.folder:
             for name, n in project.export(a.folder, a.deleted, a.labels).items():
                 print(f"Wrote {name}.csv, {n} rows")
+        if a.save:
+            more = {"form": a.form} if a.form else {}
+            for note in project.save(a.save, deleted=a.deleted, **more):
+                print(f"  Note: {note}")
+            print(f"Saved {a.save}")
     except (OSError, ValueError) as e:
         print(e, file=sys.stderr)
         return 1

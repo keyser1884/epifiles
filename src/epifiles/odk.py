@@ -34,6 +34,7 @@ class OdkForm(Form):
     """The questions asked once, or a group that repeats. _parent is the _record of the record it belongs to."""
 
     key_columns = ["_record", "_parent"]
+    parent_column = "_parent"
 
     def __init__(self, name, title, path, parent=None):
         super().__init__(name, [], [title or name], parent=parent.name if parent else None)

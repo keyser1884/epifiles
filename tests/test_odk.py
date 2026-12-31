@@ -135,7 +135,7 @@ def test_odd_submissions(tmp_path):
 
 def test_what_cant_be_opened(tmp_path):
     for name in ("central.zip", "kobo.xlsx", "kobo.csv"):
-        with pytest.raises(epifiles.FileError, match="form if it came from ODK"):
+        with pytest.raises(epifiles.FileError, match="doesn't say what its columns mean"):
             epifiles.open(DATA / name)
     bad = tmp_path / "bad.zip"
     for content in (b"", b"PK\3\4rubbish", (DATA / "central.zip").read_bytes()[:-30]):

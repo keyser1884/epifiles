@@ -28,6 +28,7 @@ class Form(BaseForm):
     """A form, which Epi Info also calls a view. In a related form, FKEY is the UniqueKey of the record it belongs to."""
 
     key_columns = ["UniqueKey", "FKEY", "RecStatus"]
+    id_column, parent_column = "UniqueKey", "FKEY"
     reads_grids = False
 
     def __init__(self, db, name: str, rows: list[dict]):

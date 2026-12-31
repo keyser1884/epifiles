@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from .model import FileError, read_xml
@@ -71,9 +71,9 @@ class _Workbook:
                 raise ValueError
             while len(rows) < number:
                 rows.append([])
-            row = rows[number - 1]
+            row, at = rows[number - 1], -1
             for c in r.iterfind("c"):
-                at = _column(c.get("r")) if c.get("r") else len(row)
+                at = _column(c.get("r")) if c.get("r") else at + 1
                 value = self._value(c)
                 if value is not None:
                     row.extend([None] * (at + 1 - len(row)))
@@ -100,10 +100,11 @@ class _Workbook:
             return datetime.fromisoformat(v)
         n = float(v)
         if int(c.get("s") or 0) in self.dates:
+            ms = round((n % 1) * 86_400_000)
             if 0 <= n < 1:
-                return (self.start + timedelta(seconds=round(n * 86400))).time() if round(n * 86400) < 86400 else time(0)
+                return (self.start + timedelta(milliseconds=ms % 86_400_000)).time()
             # Excel believes there was a 29 February 1900, so its first 60 days are one out
-            return self.start + timedelta(days=int(n) + (self.start.year == 1899 and n < 60), seconds=round((n - int(n)) * 86400))
+            return self.start + timedelta(days=n // 1 + (self.start.year == 1899 and n < 60), milliseconds=ms)
         return int(n) if n.is_integer() and "e" not in v.lower() and "." not in v else n
 
 

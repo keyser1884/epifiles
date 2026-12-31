@@ -22,6 +22,7 @@ class RedcapForm(Form):
     """An instrument. _record is the record's ID, _event is only used in projects with events, and _instance counts repeats."""
 
     key_columns = ["_record", "_event", "_instance", "_group"]
+    id_column = None  # a record can be there once for every event and repeat
 
     def __init__(self, name, fields, title="", missing=()):
         super().__init__(name, fields, [title or name])

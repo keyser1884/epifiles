@@ -48,6 +48,7 @@ class Form(BaseForm):
     """A form, which Epi Info also calls a view."""
 
     key_columns = ["GlobalRecordId", "FKEY", "UniqueKey", "RecStatus"]
+    id_column, parent_column = "GlobalRecordId", "FKEY"
 
     def __init__(self, project, view, pages, fields):
         super().__init__(view["Name"], fields, [p["Name"] for p in pages], view.get("CheckCode") or "")
@@ -124,6 +125,9 @@ class Form(BaseForm):
             if row.get("recstatus") != 0:
                 out.append({"FKEY": _key(row.get("fkey")), **{n: answer(t, row.get(n.lower())) for n, t in columns}})
         return out
+
+    def _grid_kinds(self, name: str) -> list[tuple[str, str]]:
+        return [(c["Name"], TYPES.get(c["FieldTypeId"], "text")) for c in self._project._grid_columns(self[name].details["FieldId"])]
 
     def _grid_columns(self, name: str) -> list[str]:
         return [c["Name"] for c in self._project._grid_columns(self[name].details["FieldId"])]

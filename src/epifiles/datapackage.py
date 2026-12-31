@@ -30,6 +30,7 @@ class PackageForm(BaseForm):
     """A form in a package. FKEY is the GlobalRecordId of the record it belongs to, in a related form."""
 
     key_columns = ["GlobalRecordId", "FKEY", "RecStatus"]
+    id_column, parent_column = "GlobalRecordId", "FKEY"
 
     def __init__(self, e):
         fields = [_field(i) for i in e.iterfind("FieldMetadata/FieldInfo") if i.get("FieldType") not in _SYSTEM]
@@ -81,6 +82,9 @@ class PackageForm(BaseForm):
     def _columns_of(self, name):
         found = self._grids[name].iterfind("GridMetadata/GridFieldInfo") if name in self._grids else ()
         return [(c.get("Name"), _kind(c.get("FieldType"))) for c in found if c.get("FieldType") not in _SYSTEM]
+
+    def _grid_kinds(self, name):
+        return self._columns_of(self[name].name)
 
     def _grid_columns(self, name):
         return [c for c, _ in self._columns_of(self[name].name)]

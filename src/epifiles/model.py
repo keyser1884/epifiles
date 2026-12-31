@@ -5,6 +5,7 @@ import csv
 import io
 import re
 import xml.etree.ElementTree as ET
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -60,12 +61,30 @@ class Form:
     """A form, and the records collected with it."""
 
     key_columns = ["_record", "_status"]  # _status is normal, verified or deleted
+    id_column: str | None = "_record"  # the one that tells records apart, if one does
+    parent_column: str | None = None  # the one with the ID of the record in the parent form
     reads_grids = True
+    title = ""
 
-    def __init__(self, name: str, fields: list[Field], pages: list[str] | None = None, check_code: str = "", parent: str | None = None):
+    def __init__(self, name: str, fields: list[Field], pages: list[str] | None = None, check_code: str = "", parent: str | None = None, records: list[dict] | None = None,
+                 key_columns: list[str] | None = None, id_column: str | None = None, parent_column: str | None = None):
+        """records makes a form that isn't from a file. Without key_columns, its records are numbered from 1."""
         self.name, self.fields, self.check_code, self.parent = name, fields, check_code, parent
         self.pages: list[str] = pages or [""]
         self.problems: list[str] = []
+        self.notes: list[str] = []
+        self._rows, self._grid_forms = None, {}
+        if records is not None:
+            self.reads_grids = False
+            self.key_columns, self.id_column, self.parent_column = (key_columns, id_column, parent_column) if key_columns is not None else (["_record"], "_record", None)
+            for f in fields:
+                f.page = f.page or 1
+            self.pages += [""] * (max((f.page for f in fields), default=1) - len(self.pages))
+            known = {*self.key_columns, *(f.name for f in fields if f.has_answer)}
+            for r in records:
+                if r.keys() - known:
+                    raise ValueError(f"{name} has no question called {', '.join(sorted(r.keys() - known))}.")
+            self._rows = [{**{c: None for c in self._columns()}, **({} if key_columns is not None else {"_record": n}), **r} for n, r in enumerate(records, 1)]
 
     def __repr__(self):
         return f"Form({self.name!r}, {len(self.pages)} pages, {len(self.fields)} fields)"
@@ -85,7 +104,8 @@ class Form:
         return True
 
     def _read(self, deleted: bool) -> list[dict]:
-        raise NotImplementedError
+        self.problems = list(self.notes)
+        return [dict(r) for r in self._rows or ()]
 
     def records(self, deleted: bool = False, labels: bool = False) -> list[dict]:
         """One dictionary per record. A question with no answer is None.
@@ -111,9 +131,16 @@ class Form:
         return self[name].details.get("choices", [])
 
     def grid(self, name: str) -> list[dict]:
-        raise ValueError(f"{self[name].name} isn't a grid.")
+        f = self[name]
+        if f.type != "grid":
+            raise ValueError(f"{f.name} isn't a grid.")
+        return self._grid_forms[f.name].records() if f.name in self._grid_forms else []
 
     def _grid_columns(self, name: str) -> list[str]:
+        return []
+
+    def _grid_kinds(self, name: str) -> list[tuple[str, str]]:
+        """A grid's columns and the types of their answers."""
         return []
 
     def _columns(self) -> list[str]:
@@ -135,6 +162,7 @@ class Project:
     """An opened file. Its forms are in forms, or by name: project["Survey"]."""
 
     format = ""
+    title = ""
 
     def __init__(self, path, forms: list[Form] = ()):
         self.path = Path(path)
@@ -149,6 +177,40 @@ class Project:
             if f.name.lower() == name.lower():
                 return f
         raise KeyError(f"{self.name} has no form called {name}.")
+
+    def tables_to_save(self, deleted: bool = False) -> list[Form]:
+        """Every form with its records read, and every grid as a form of its own."""
+        out, names = [], {f.name for f in self.forms}
+        for form in self.forms:
+            rows = form.records(deleted)
+            fields = [copy(f) for f in form.fields]
+            for f in fields:
+                f.details = {**f.details, "choices": form.choices(f.name)} if f.has_answer else f.details
+            made = Form(form.name, fields, list(form.pages), form.check_code, form.parent, rows, list(form.key_columns), form.id_column, form.parent_column)
+            made.title, made.notes = form.title or "", list(form.problems)
+            out.append(made)
+            for f in fields:
+                if f.type == "grid" and form.reads_grids:
+                    name = f"{form.name}_{f.name}"
+                    while name in names:
+                        name += "_"
+                    names.add(name)
+                    f.related_form = name
+                    out.append(Form(name, [Field(c, "", kind, 1) for c, kind in form._grid_kinds(f.name)], None, "", form.name, form.grid(f.name), ["FKEY"], None, "FKEY"))
+        return out
+
+    def link_grids(self):
+        for form in self.forms:
+            for f in form.fields:
+                other = next((x for x in self.forms if x.name == f.related_form), None) if f.type == "grid" else None
+                if other:
+                    form._grid_forms[f.name] = other
+
+    def save(self, path, format: str | None = None, **more) -> list[str]:
+        """Writes the project in the format the file's name suggests. Returns a note of anything that format can't hold."""
+        from .saving import save
+
+        return save(self, path, format, **more)
 
     def export(self, folder, deleted: bool = False, labels: bool = False) -> dict[str, int]:
         """Writes a CSV file for each form and grid that has a table, and returns how many rows each one has."""

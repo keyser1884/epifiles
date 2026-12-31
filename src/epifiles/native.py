@@ -1,0 +1,149 @@
+"""epifiles' own format: one JSON file that keeps everything the other formats can say, for programs to use directly.
+
+{"epifiles": 1, "name": "visits", "title": "", "source": "Epi Info 7",
+ "forms": [{"name": "Cases", "parent": null, "id": "_record", "parent_id": null, "keys": ["_record"], "pages": ["Page 1"], "check_code": "",
+            "fields": [{"name": "Sex", "prompt": "Sex?", "type": "option", "page": 1, "choices": [{"value": "f", "label": "Female"}]}],
+            "records": [{"_record": 1, "Sex": "f"}]}]}
+
+Dates and times are ISO 8601 text. A value that its question's type wouldn't explain is an object that says what it is,
+such as {"date": "2024-02-29"} or {"bytes": "aGVsbG8="}. Anything left out of a field has its usual value, and a record
+leaves out questions with no answer.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import math
+from dataclasses import fields as parts
+from datetime import date, datetime, time
+from pathlib import Path
+
+from .model import Choice, Field, FileError, Form, Project
+
+VERSION = 1
+_TIMES = {"date": date, "time": time, "datetime": datetime}
+_PARTS = [p.name for p in parts(Field) if p.name not in ("name", "prompt", "type", "details")]
+_USUAL = Field("", "", "")
+
+
+def _pack(v, kind: str = ""):
+    if isinstance(v, (datetime, date, time)):
+        what = "datetime" if isinstance(v, datetime) else "date" if isinstance(v, date) else "time"
+        return v.isoformat() if what == kind else {what: v.isoformat()}
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return {"bytes": base64.b64encode(bytes(v)).decode()}
+    if isinstance(v, float) and not math.isfinite(v):
+        return {"number": str(v)}
+    if isinstance(v, str) and kind in _TIMES and _moment(v, kind) is not None:
+        return {"text": v}  # it was text, and mustn't come back as a date
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    return str(v)
+
+
+def _moment(s: str, kind: str):
+    try:
+        return _TIMES[kind].fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _unpack(v, kind: str = ""):
+    if isinstance(v, dict):
+        (what, inside), = v.items()
+        if what == "bytes":
+            return base64.b64decode(inside, validate=True)
+        return inside if what == "text" else float(inside) if what == "number" else _TIMES[what].fromisoformat(inside)
+    if isinstance(v, list):
+        raise ValueError
+    if isinstance(v, str) and kind in _TIMES:
+        found = _moment(v, kind)
+        return v if found is None else found
+    return v
+
+
+def _details(value):
+    """What the original file said about a question, as far as JSON can hold it."""
+    if isinstance(value, dict):
+        return {str(k): _details(v) for k, v in value.items() if not (isinstance(v, (bytes, Choice)) or v is None)}
+    if isinstance(value, (list, tuple)):
+        return [_details(v) for v in value]
+    return value if isinstance(value, (str, int, bool)) or isinstance(value, float) and math.isfinite(value) else str(value)
+
+
+def to_dict(project: Project, deleted: bool = False) -> dict:
+    forms = []
+    for form in project.tables_to_save(deleted):
+        asked = {f.name: f.type for f in form.fields}
+        out = {"name": form.name, "title": form.title, "parent": form.parent, "id": form.id_column, "parent_id": form.parent_column, "keys": list(form.key_columns), "pages": form.pages, "check_code": form.check_code, "fields": []}
+        for f in form.fields:
+            item = {"name": f.name, "prompt": f.prompt, "type": f.type}
+            item.update({p: getattr(f, p) for p in _PARTS if getattr(f, p) != getattr(_USUAL, p)})
+            choices = form.choices(f.name) if f.has_answer else []
+            if choices:
+                item["choices"] = [{"value": _pack(c.value), "label": c.label, **({"missing": True} if c.missing else {})} for c in choices]
+            details = _details({k: v for k, v in f.details.items() if k != "choices"})
+            if details:
+                item["details"] = details
+            out["fields"].append(item)
+        out["records"] = [{k: _pack(v, asked.get(k, "")) for k, v in r.items() if v is not None or k in form.key_columns} for r in form.records(True)]
+        if form.problems:
+            out["problems"] = list(form.problems)
+        forms.append(out)
+    return {"epifiles": VERSION, "name": project.name, "title": project.title, "source": project.format, "forms": forms}
+
+
+def write(project: Project, path, deleted: bool = False) -> list[str]:
+    text = json.dumps(to_dict(project, deleted), ensure_ascii=False, indent=1, allow_nan=False)
+    # Unpaired surrogates can turn up in damaged text, and UTF-8 has no way to store them
+    Path(path).write_text(text, encoding="utf-8", errors="replace", newline="\n")
+    return []
+
+
+def from_dict(data: dict, path="project.json") -> Project:
+    path = Path(path)
+    damaged = FileError(f"{path.name} isn't a project saved by this library, or it's damaged.")
+    if not isinstance(data, dict) or not isinstance(data.get("epifiles"), int):
+        raise damaged
+    if data["epifiles"] > VERSION:
+        raise FileError(f"{path.name} was saved by a newer version of this library.")
+    try:
+        project = Project(path)
+        project.name, project.title, project.format = data.get("name") or path.stem, data.get("title") or "", data.get("source") or ""
+        for d in data["forms"]:
+            fields = []
+            for item in d["fields"]:
+                more = {p: item[p] for p in _PARTS if p in item}
+                if more.get("position") is not None:
+                    more["position"] = tuple(more["position"])
+                details = dict(item.get("details") or {})
+                if "choices" in item:
+                    details["choices"] = [Choice(_unpack(c["value"]), c["label"], c.get("missing", False)) for c in item["choices"]]
+                fields.append(Field(item["name"], item.get("prompt") or "", item["type"], details=details, **more))
+            kinds = {f.name: f.type for f in fields}
+            columns = [*d.get("keys", ["_record"]), *(f.name for f in fields if f.has_answer)]
+            rows = []
+            for r in d.get("records", ()):
+                unknown = r.keys() - set(columns)
+                if unknown:
+                    raise FileError(f"{path.name} has answers in {d['name']} to questions it doesn't describe: {', '.join(sorted(unknown))}.")
+                rows.append({c: _unpack(r.get(c), kinds.get(c, "")) for c in columns})
+            form = Form(d["name"], fields, d.get("pages"), d.get("check_code") or "", d.get("parent"), rows, d.get("keys", ["_record"]), d.get("id"), d.get("parent_id"))
+            form.title, form.notes = d.get("title") or "", list(d.get("problems", ()))
+            project.forms.append(form)
+    except (KeyError, TypeError, ValueError, AttributeError, binascii.Error) as e:
+        if isinstance(e, FileError):
+            raise
+        raise damaged from None
+    project.link_grids()
+    return project
+
+
+def read(path) -> Project:
+    path = Path(path)
+    try:
+        data = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        raise FileError(f"{path.name} isn't JSON, or it's damaged.") from None
+    return from_dict(data, path)

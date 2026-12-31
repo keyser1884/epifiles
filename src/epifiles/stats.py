@@ -1,0 +1,162 @@
+"""Stata, SPSS and SAS files, by way of pyreadstat: pip install epifiles[stats]."""
+from __future__ import annotations
+
+import math
+from datetime import date, datetime, time
+from pathlib import Path
+
+from .model import Choice, Field, FileError, Project
+from .saving import columns, one_table, rename, without_numbering
+from .tables import headings, make_form
+
+_READERS = {".dta": ("read_dta", "Stata"), ".sav": ("read_sav", "SPSS"), ".zsav": ("read_sav", "SPSS"), ".por": ("read_por", "SPSS"), ".sas7bdat": ("read_sas7bdat", "SAS"), ".xpt": ("read_xport", "SAS")}
+
+
+def _library():
+    try:
+        import pyreadstat
+    except ImportError:
+        raise FileError("Stata, SPSS and SAS files need another library. Install it with: pip install epifiles[stats]") from None
+    return pyreadstat
+
+
+def read(path, encoding: str | None = None) -> Project:
+    path = Path(path)
+    lib = _library()
+    reader, program = _READERS[path.suffix.lower()]
+    more = {"user_missing": True} if path.suffix.lower() in (".dta", ".sav", ".zsav", ".sas7bdat") else {}
+    try:
+        data, meta = getattr(lib, reader)(str(path), output_format="dict", **({"encoding": encoding} if encoding else {}), **more)
+    except (lib.ReadstatError, lib.PyreadstatError, ValueError, UnicodeDecodeError, OverflowError) as e:
+        raise FileError(f"{path.name} couldn't be read as a {program} file: {e}") from None
+    fields, made = [], []
+    names = headings(meta.column_names)
+    for name, own, said in zip(names, meta.column_names, meta.column_labels):
+        values = [_plain(v) for v in data[own]]
+        if (meta.original_variable_types.get(own) or "").startswith("%tcHH"):  # Stata's only way to show a time of day
+            values = [v.time() if isinstance(v, datetime) else v for v in values]
+        kinds = {type(v) for v in values if v is not None}
+        labels = meta.variable_value_labels.get(own, {})
+        gaps = meta.missing_ranges.get(own, [])
+        gone = set(meta.missing_user_values.get(own, []))
+        missing = lambda v: v in gone or any(g["lo"] == v or not isinstance(v, str) and not isinstance(g["lo"], str) and g["lo"] <= v <= g["hi"] for g in gaps)  # noqa: B023, E731
+        choices = [Choice(_plain(v), str(label), missing(v)) for v, label in labels.items()]
+        listed = {c.value for c in choices}
+        for v in [*(g["lo"] for g in gaps if g["lo"] == g["hi"]), *sorted(gone)]:
+            if _plain(v) not in listed:
+                choices.append(Choice(_plain(v), str(_plain(v)), True))
+        shape = meta.original_variable_types.get(own) or ""
+        kind = "text"
+        if kinds and kinds <= {int, float} or kinds and kinds - {str} and kinds <= {int, float, str} and gone:
+            kind = "number"
+        elif len(kinds) == 1:
+            kind = {date: "date", datetime: "datetime", time: "time", bool: "yes/no"}.get(next(iter(kinds)), "text")
+        elif not kinds and meta.readstat_variable_types.get(own) != "string":
+            kind = "date" if shape.startswith(("%td", "DATE", "ADATE", "EDATE", "SDATE", "YYMMDD", "MMDDYY", "DDMMYY")) else "datetime" if shape.startswith(("%tc", "DATETIME")) else "time" if shape.startswith("TIME") else "number"
+        details = {"format": shape}
+        if choices:
+            details["choices"] = choices
+        fields.append(Field(name, said or "", "option" if choices and kind in ("number", "text") else kind, page=1, details=details))
+        made.append(values)
+    form = make_form(path.stem, fields, [list(r) for r in zip(*made)])
+    form.title = meta.file_label or ""
+    project = Project(path, [form])
+    project.format, project.title = program, form.title
+    return project
+
+
+def _plain(v):
+    if v is None or isinstance(v, float) and math.isnan(v) or isinstance(v, str) and not v.strip():
+        return None
+    if isinstance(v, float) and v.is_integer() and abs(v) < 2**53:
+        return int(v)
+    return v
+
+
+def _coded(c, notes, program):
+    """The column with its codes as numbers if every one of them is a number, since that's the only kind Stata can label."""
+    whole = lambda s: isinstance(s, str) and s.lstrip("-").isdecimal() and str(int(s)) == s  # noqa: E731
+    if c.choices and c.kind == "text":
+        if all(whole(x.value) for x in c.choices) and all(v is None or whole(v) for v in c.values):
+            c.kind, c.values = "number", [None if v is None else int(v) for v in c.values]
+            c.choices = [Choice(int(x.value), x.label, x.missing) for x in c.choices]
+        elif program == "Stata":
+            notes.append(f"{program} can only say what codes mean if they are numbers, so what {c.name}'s mean was left out.")
+            c.choices = []
+    if program == "Stata" and c.kind == "number" and any(isinstance(x.value, float) for x in c.choices):
+        notes.append(f"Stata can only say what whole numbers mean, so what {c.name}'s other codes mean was left out.")
+        c.choices = [x for x in c.choices if isinstance(x.value, int)]
+    if c.kind == "yes/no":
+        c.kind, c.values, c.choices = "number", [None if v is None else int(v) for v in c.values], [Choice(0, "No"), Choice(1, "Yes")]
+    return c
+
+
+def _write(project, path, form, deleted, program, limit):
+    _library()
+    import pandas as pd
+
+    notes = []
+    table = without_numbering(one_table(project, path, form, deleted), project)
+    cols = [_coded(c, notes, program) for c in columns(table, notes)]
+    if not cols:
+        raise FileError(f"{table.name} has no columns to write.")
+    names = rename(cols, limit, notes, program, plain=program != "SPSS")
+    data = {}
+    for name, c in zip(names, cols):
+        if c.kind != "text" and not any(v is not None for v in c.values):
+            data[name] = pd.Series([None] * len(c.values), dtype="float64")
+        elif c.kind == "number" and not any(isinstance(v, str) for v in c.values):
+            whole = all(v is None or isinstance(v, int) for v in c.values)
+            if any(isinstance(v, int) and abs(v) > 2**53 for v in c.values):
+                notes.append(f"{c.name} has numbers too long for {program}, so it was written as text.")
+                data[name] = pd.Series(["" if v is None else str(v) for v in c.values], dtype=object)
+                c.choices = []
+            else:
+                data[name] = pd.Series([None if v is None else v for v in c.values], dtype="Int64" if whole else "float64")
+        elif c.kind == "text":
+            data[name] = pd.Series(["" if v is None else v for v in c.values], dtype=object)
+        else:
+            data[name] = pd.Series(c.values, dtype=object)
+    labels = [c.field.prompt or None for c in cols]
+    return notes, table, cols, names, pd.DataFrame(data), labels
+
+
+def _labels(cols, names):
+    return {n: {x.value: x.label for x in c.choices if x.value is not None} for n, c in zip(names, cols) if c.choices}
+
+
+def write_stata(project, path, form=None, deleted=False):
+    notes, table, cols, names, frame, labels = _write(project, path, form, deleted, "Stata", 32)
+    for i, said in enumerate(labels):
+        if said and len(said) > 80:
+            notes.append(f"{cols[i].name}'s question is longer than Stata's limit of 80 characters, and was cut short.")
+            labels[i] = said[:80]
+    formats = {n: {"date": "%td", "datetime": "%tc", "time": "%tcHH:MM:SS"}[c.kind] for n, c in zip(names, cols) if c.kind in ("date", "datetime", "time")}
+    _library().write_dta(frame, str(path), file_label=(table.title or "")[:80], column_labels=labels, variable_value_labels=_labels(cols, names), variable_format=formats)
+    return notes
+
+
+def write_spss(project, path, form=None, deleted=False):
+    notes, table, cols, names, frame, labels = _write(project, path, form, deleted, "SPSS", 64)
+    gaps = {n: [x.value for x in c.choices if x.missing] for n, c in zip(names, cols)}
+    for n, g in list(gaps.items()):
+        if len(g) > 3:
+            notes.append(f"{n} has more than three codes for missing answers, and SPSS only allows three.")
+            gaps[n] = g[:3]
+    formats = {n: {"date": "DATE11", "datetime": "DATETIME20", "time": "TIME8"}[c.kind] for n, c in zip(names, cols) if c.kind in ("date", "datetime", "time") and frame[n].isna().all()}
+    _library().write_sav(frame, str(path), file_label=(table.title or "")[:64], column_labels=[(x or "")[:255] or None for x in labels], variable_value_labels=_labels(cols, names), missing_ranges={n: g for n, g in gaps.items() if g}, variable_format=formats,
+                         compress=Path(path).suffix.lower() == ".zsav")
+    return notes
+
+
+def write_sas(project, path, form=None, deleted=False):
+    notes, table, cols, names, frame, labels = _write(project, path, form, deleted, "SAS", 32)
+    if any(c.choices for c in cols):
+        notes.append("SAS transport files hold the questions but not what the codes mean.")
+    long = any(isinstance(v, str) and len(v.encode("utf-8", "replace")) > 200 for c in cols for v in c.values) or any(x and len(x) > 40 for x in labels)
+    version = 8 if long or any(len(n) > 8 for n in [*names, table.name]) else 5
+    if version == 8:
+        notes.append("The names or answers are too long for the original SAS transport format, so this is version 8. In SAS, open it with the %XPT2LOC macro.")
+    formats = {n: {"date": "DATE9.", "datetime": "DATETIME20.", "time": "TIME8."}[c.kind] for n, c in zip(names, cols) if c.kind in ("date", "datetime", "time")}
+    _library().write_xport(frame, str(path), file_label=(table.title or "")[:40], column_labels=[(x or "")[:255] or None for x in labels], table_name=rename([type("Name", (), {"name": table.name, "choices": []})()], 32, [], "SAS")[0], file_format_version=version, variable_format=formats)
+    return notes
